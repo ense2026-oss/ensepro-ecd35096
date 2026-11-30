@@ -36,61 +36,68 @@ const DEFAULTS: LetterSettings = {
   headerImageUrl: letterheadImg,
 };
 
-async function fetchLetterSettings(): Promise<LetterSettings> {
-  try {
-    const { data } = await supabase
+let cachedSettings: Promise<LetterSettings> | null = null;
+
+function fetchLetterSettings(): Promise<LetterSettings> {
+  if (!cachedSettings) {
+    cachedSettings = Promise.resolve(supabase
       .from("company_settings")
       .select("key,value")
-      .in("key", ["company", "branding", "payslip_letter"]);
-    const map: Record<string, any> = {};
-    (data || []).forEach((r: any) => { map[r.key] = r.value; });
-    const letter = map.payslip_letter || {};
-    return {
-      companyName: letter.companyName || map.company?.name || map.company?.companyName || DEFAULTS.companyName,
-      signerName: letter.signerName || DEFAULTS.signerName,
-      signerTitle: letter.signerTitle || DEFAULTS.signerTitle,
-      headerImageUrl: letter.headerImageUrl || DEFAULTS.headerImageUrl,
-    };
-  } catch {
-    return DEFAULTS;
+      .in("key", ["company", "branding", "payslip_letter"]))
+      .then(({ data }) => {
+        const map: Record<string, any> = {};
+        (data || []).forEach((r: any) => { map[r.key] = r.value; });
+        const letter = map.payslip_letter || {};
+        return {
+          companyName: letter.companyName || map.company?.name || map.company?.companyName || DEFAULTS.companyName,
+          signerName: letter.signerName || DEFAULTS.signerName,
+          signerTitle: letter.signerTitle || DEFAULTS.signerTitle,
+          headerImageUrl: letter.headerImageUrl || DEFAULTS.headerImageUrl,
+        };
+      })
+      .catch(() => { cachedSettings = null; return DEFAULTS; });
   }
+  return cachedSettings;
 }
 
-async function toDataUrl(url: string): Promise<{ dataUrl: string; format: string } | null> {
-  try {
-    const res = await fetch(url);
-    if (!res.ok) return null;
-    const blob = await res.blob();
-    // Only real images may reach jsPDF. A missing/placeholder asset (e.g. a
-    // Lovable /__l5e/ URL that 404s to the SPA index.html) returns HTML — feeding
-    // that to addImage used to risk a corrupt, unopenable PDF.
-    if (!blob.type.startsWith("image/")) return null;
-    // Re-encode through a canvas so jsPDF always gets a clean, compatible PNG
-    // (normalises CMYK / progressive JPEGs and other formats that can corrupt output).
-    try {
-      const bitmap = await createImageBitmap(blob);
-      const canvas = document.createElement("canvas");
-      canvas.width = bitmap.width;
-      canvas.height = bitmap.height;
-      const ctx = canvas.getContext("2d");
-      bitmap.close?.();
-      if (ctx) {
-        ctx.drawImage(bitmap, 0, 0);
-        return { dataUrl: canvas.toDataURL("image/png"), format: "PNG" };
+const imgCache = new Map<string, Promise<{ dataUrl: string; format: string } | null>>();
+
+function toDataUrl(url: string): Promise<{ dataUrl: string; format: string } | null> {
+  let p = imgCache.get(url);
+  if (!p) {
+    p = (async (): Promise<{ dataUrl: string; format: string } | null> => {
+      try {
+        const res = await fetch(url);
+        if (!res.ok) return null;
+        const blob = await res.blob();
+        if (!blob.type.startsWith("image/")) return null;
+        try {
+          const bitmap = await createImageBitmap(blob);
+          const canvas = document.createElement("canvas");
+          canvas.width = bitmap.width;
+          canvas.height = bitmap.height;
+          const ctx = canvas.getContext("2d");
+          bitmap.close?.();
+          if (ctx) {
+            ctx.drawImage(bitmap, 0, 0);
+            return { dataUrl: canvas.toDataURL("image/png"), format: "PNG" };
+          }
+        } catch { /* fall through */ }
+        const format = blob.type.includes("png") ? "PNG" : "JPEG";
+        return await new Promise((resolve) => {
+          const reader = new FileReader();
+          reader.onloadend = () => resolve({ dataUrl: reader.result as string, format });
+          reader.onerror = () => resolve(null);
+          reader.readAsDataURL(blob);
+        });
+      } catch {
+        imgCache.delete(url);
+        return null;
       }
-    } catch { /* fall through to raw data-url below */ }
-    // Fallback: the content is a valid image type but couldn't be canvas-decoded —
-    // pass it through as-is (still a real image, so safe for addImage).
-    const format = blob.type.includes("png") ? "PNG" : "JPEG";
-    return await new Promise((resolve) => {
-      const reader = new FileReader();
-      reader.onloadend = () => resolve({ dataUrl: reader.result as string, format });
-      reader.onerror = () => resolve(null);
-      reader.readAsDataURL(blob);
-    });
-  } catch {
-    return null;
+    })();
+    imgCache.set(url, p);
   }
+  return p;
 }
 
 const BLACK: [number, number, number] = [0, 0, 0];

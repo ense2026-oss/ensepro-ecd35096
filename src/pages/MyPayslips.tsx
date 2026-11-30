@@ -3,7 +3,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { usePageQuery } from "@/hooks/usePageQuery";
 import { useAuth } from "@/contexts/AuthContext";
 import { Receipt, FileText, Download, Eye } from "lucide-react";
-import PayslipPdfPreviewDialog from "@/components/payroll/PayslipPdfPreviewDialog";
+import PayslipPdfPreviewDialog, { preloadPayslipPreview } from "@/components/payroll/PayslipPdfPreviewDialog";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { formatCurrency } from "@/utils/taxCalculation";
@@ -23,9 +23,10 @@ const MyPayslips = () => {
 
   const [rows, setRows] = useState<PayslipWithPeriod[]>([]);
   const [selected, setSelected] = useState<PayslipWithPeriod | null>(null);
-  // สลิปที่กำลังดูตัวอย่าง PDF (กดปุ่มตา) — ไม่ดาวน์โหลด
   const [previewRow, setPreviewRow] = useState<PayslipWithPeriod | null>(null);
   const [selectedYear, setSelectedYear] = useState<number | "all">("all");
+
+  useEffect(() => { preloadPayslipPreview(); }, []);
 
   // Cached via React Query: revisiting this page renders instantly from cache and
   // only refetches in the background; 504s are retried before showing an error.

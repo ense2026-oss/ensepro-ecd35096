@@ -26,7 +26,7 @@ import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { usePayrollPeriod, type PayslipRow } from "@/hooks/usePayrollPeriod";
 import { usePageQuery, unwrapAll } from "@/hooks/usePageQuery";
-import { fetchAllRows } from "@/lib/fetchAll";
+import { fetchAllRows, fetchAllRowsFast } from "@/lib/fetchAll";
 import { useAuth } from "@/contexts/AuthContext";
 import { usePermissions } from "@/contexts/PermissionsContext";
 import { usePayrollConfig, DEFAULT_PAYROLL_CONFIG, type PayrollConfig } from "@/utils/payrollConfig";
@@ -455,71 +455,73 @@ const Payroll = () => {
 
   const activeEmployees = useMemo(() => employees.filter((e) => e.status === "active"), [employees]);
 
-  // Fetch real attendance, leave, OT data for selected month.
-  // Cached via React Query: revisiting a month renders instantly from cache and
-  // only refetches in the background; 504s are retried before showing an error.
+  // Period & snapshot are loaded first (fast: 1 period row + ~88 payslip rows).
+  // Attendance/leave/OT are only needed when there is no snapshot for every
+  // employee — i.e. the period hasn't been computed yet.  This skips the
+  // heaviest queries (~3,000 attendance rows) entirely on the common path.
+  const { period, payslips: snapshotRows, loading: periodLoading, refetch: refetchPeriod } = usePayrollPeriod(selectedYear, selectedMonth);
+
+  const isPublished = period?.status === "published";
+  const hasPeriod = !!period;
+
+  const snapshotMap = useMemo(() => {
+    const m: Record<string, PayslipRow> = {};
+    snapshotRows.forEach((r) => { m[r.employee_id] = r; });
+    return m;
+  }, [snapshotRows]);
+
   const hasActiveEmployees = activeEmployees.length > 0;
-  const { loading: attendanceLoading } = usePageQuery(
+  const allHaveSnapshots = !periodLoading && snapshotRows.length >= activeEmployees.length && activeEmployees.length > 0;
+
+  const applyAttendance = useCallback((d: { attRows: any[]; leaveRows: any[]; otRows: any[] }) => {
+    const map: Record<string, AttendanceStats> = {};
+    activeEmployees.forEach((emp) => {
+      map[emp.id] = { workDays: 0, otHours: 0, lateDays: 0, absentDays: 0, leaveDays: 0 };
+    });
+    d.attRows.forEach((rec: any) => {
+      if (!map[rec.employee_id]) map[rec.employee_id] = { workDays: 0, otHours: 0, lateDays: 0, absentDays: 0, leaveDays: 0 };
+      const stats = map[rec.employee_id];
+      if (rec.status === "present" || rec.status === "late") stats.workDays++;
+      else if (rec.status === "absent") stats.absentDays++;
+      if (rec.late) stats.lateDays++;
+      stats.otHours += Number(rec.ot_hours) || 0;
+    });
+    d.leaveRows.forEach((lr: any) => {
+      if (!map[lr.employee_id]) return;
+      map[lr.employee_id].leaveDays += Number(lr.days) || 0;
+    });
+    d.otRows.forEach((ot: any) => {
+      if (!map[ot.employee_id]) return;
+      if (map[ot.employee_id].otHours === 0) map[ot.employee_id].otHours += Number(ot.hours) || 0;
+    });
+    setAttendanceMap(map);
+  }, [activeEmployees]);
+
+  const attendanceLoader = useCallback(async () => {
+    const { startDate, endDate } = getMonthDateRange(selectedYear, selectedMonth);
+    const [attRows, leaveRows, otRows] = await Promise.all([
+      // Concurrent pagination (~3× faster than sequential for 2-4 pages)
+      fetchAllRowsFast((from, to) => supabase.from("attendance_records").select("employee_id, status, late, ot_hours, date")
+        .gte("date", startDate).lte("date", endDate).range(from, to)),
+      // Leave/OT are small per month — single request, no pagination needed
+      supabase.from("leave_requests").select("employee_id, days, status, date_from, date_to")
+        .or(`date_from.lte.${endDate},date_to.gte.${startDate}`)
+        .in("status", ["approved"]).then(r => { if (r.error) throw new Error(r.error.message); return r.data || []; }),
+      supabase.from("overtime_requests").select("employee_id, hours, status")
+        .gte("date", startDate).lte("date", endDate)
+        .eq("status", "approved").then(r => { if (r.error) throw new Error(r.error.message); return r.data || []; }),
+    ]);
+    return { attRows: attRows as any[], leaveRows: leaveRows as any[], otRows: otRows as any[] };
+  }, [selectedYear, selectedMonth]);
+
+  // Skip attendance fetch when all employees already have snapshots (common case).
+  const { loading: attendanceLoading, refetch: refetchAttendance } = usePageQuery(
     ["payroll", selectedYear, selectedMonth],
-    async () => {
-      const { startDate, endDate } = getMonthDateRange(selectedYear, selectedMonth);
-      // Page past PostgREST's ~1000-row cap — a full month of attendance easily
-      // exceeds it, and missing rows would understate pay.
-      const [attRows, leaveRows, otRows] = await Promise.all([
-        fetchAllRows((from, to) => supabase.from("attendance_records").select("employee_id, status, late, ot_hours, date")
-          .gte("date", startDate).lte("date", endDate).range(from, to)),
-        fetchAllRows((from, to) => supabase.from("leave_requests").select("employee_id, days, status, date_from, date_to")
-          .or(`date_from.lte.${endDate},date_to.gte.${startDate}`)
-          .in("status", ["approved"]).range(from, to)),
-        fetchAllRows((from, to) => supabase.from("overtime_requests").select("employee_id, hours, status")
-          .gte("date", startDate).lte("date", endDate)
-          .eq("status", "approved").range(from, to)),
-      ]);
-      return { attRows: attRows as any[], leaveRows: leaveRows as any[], otRows: otRows as any[] };
-    },
-    (d) => {
-      const map: Record<string, AttendanceStats> = {};
-
-      // Initialize all active employees
-      activeEmployees.forEach((emp) => {
-        map[emp.id] = { workDays: 0, otHours: 0, lateDays: 0, absentDays: 0, leaveDays: 0 };
-      });
-
-      // Process attendance records
-      d.attRows.forEach((rec: any) => {
-        if (!map[rec.employee_id]) map[rec.employee_id] = { workDays: 0, otHours: 0, lateDays: 0, absentDays: 0, leaveDays: 0 };
-        const stats = map[rec.employee_id];
-        if (rec.status === "present" || rec.status === "late") {
-          stats.workDays++;
-        } else if (rec.status === "absent") {
-          stats.absentDays++;
-        }
-        if (rec.late) stats.lateDays++;
-        stats.otHours += Number(rec.ot_hours) || 0;
-      });
-
-      // Process approved leave
-      d.leaveRows.forEach((lr: any) => {
-        if (!map[lr.employee_id]) return;
-        map[lr.employee_id].leaveDays += Number(lr.days) || 0;
-      });
-
-      // Process approved OT (add to otHours if not already from attendance)
-      d.otRows.forEach((ot: any) => {
-        if (!map[ot.employee_id]) return;
-        // Only add OT hours from approved OT requests if attendance doesn't track them
-        const attOt = map[ot.employee_id].otHours;
-        if (attOt === 0) {
-          map[ot.employee_id].otHours += Number(ot.hours) || 0;
-        }
-      });
-
-      setAttendanceMap(map);
-    },
-    { enabled: hasActiveEmployees },
+    attendanceLoader,
+    applyAttendance,
+    { enabled: hasActiveEmployees && !allHaveSnapshots },
   );
-  // Disabled queries report pending; only show loading once we actually fetch.
-  const loadingData = hasActiveEmployees && attendanceLoading;
+  const loadingData = hasActiveEmployees && !allHaveSnapshots && attendanceLoading;
 
   // Fetch overrides for the selected month (cached per month, see above)
   const { refetch: fetchOverrides } = usePageQuery(
@@ -588,18 +590,6 @@ const Payroll = () => {
     const aff = affiliations.find((a) => a.name === filterDept);
     return ["all", ...Array.from(new Set(aff ? flatten(aff.positions) : []))];
   }, [affiliations, filterDept]);
-
-  // Period & snapshot integration
-  const { period, payslips: snapshotRows, loading: periodLoading, refetch: refetchPeriod } = usePayrollPeriod(selectedYear, selectedMonth);
-  
-  const isPublished = period?.status === "published";
-  const hasPeriod = !!period;
-
-  const snapshotMap = useMemo(() => {
-    const m: Record<string, PayslipRow> = {};
-    snapshotRows.forEach((r) => { m[r.employee_id] = r; });
-    return m;
-  }, [snapshotRows]);
 
   const payrollData = useMemo(() => {
     return activeEmployees.map((emp) => {
@@ -761,9 +751,22 @@ const Payroll = () => {
         return;
       }
 
+      // Ensure attendance data is loaded (may have been deferred when snapshots existed)
+      let attMap = attendanceMap;
+      if (Object.keys(attMap).length === 0) {
+        const freshData = await attendanceLoader();
+        const m: Record<string, AttendanceStats> = {};
+        activeEmployees.forEach((emp) => { m[emp.id] = { workDays: 0, otHours: 0, lateDays: 0, absentDays: 0, leaveDays: 0 }; });
+        freshData.attRows.forEach((rec: any) => { if (!m[rec.employee_id]) m[rec.employee_id] = { workDays: 0, otHours: 0, lateDays: 0, absentDays: 0, leaveDays: 0 }; const s = m[rec.employee_id]; if (rec.status === "present" || rec.status === "late") s.workDays++; else if (rec.status === "absent") s.absentDays++; if (rec.late) s.lateDays++; s.otHours += Number(rec.ot_hours) || 0; });
+        freshData.leaveRows.forEach((lr: any) => { if (m[lr.employee_id]) m[lr.employee_id].leaveDays += Number(lr.days) || 0; });
+        freshData.otRows.forEach((ot: any) => { if (m[ot.employee_id] && m[ot.employee_id].otHours === 0) m[ot.employee_id].otHours += Number(ot.hours) || 0; });
+        attMap = m;
+        setAttendanceMap(m);
+      }
+
       // Compute snapshots for all active employees
       const rows = activeEmployees.map((emp) => {
-        const att = attendanceMap[emp.id] || { workDays: 0, otHours: 0, lateDays: 0, absentDays: 0, leaveDays: 0 };
+        const att = attMap[emp.id] || { workDays: 0, otHours: 0, lateDays: 0, absentDays: 0, leaveDays: 0 };
         const p = calcPayroll(emp, payrollConfig, att, overrideMap[emp.id]);
         const expenseDeduction = calculateExpenseDeduction(p.annualIncome);
         const totalDeductions = calculateTotalDeductions(p.deductions);
@@ -802,7 +805,7 @@ const Payroll = () => {
     } finally {
       setSavingPeriod(false);
     }
-  }, [period?.id, isPublished, selectedYear, selectedMonth, activeEmployees, attendanceMap, overrideMap, refetchPeriod, thaiYear, payrollConfig]);
+  }, [period?.id, isPublished, selectedYear, selectedMonth, activeEmployees, attendanceMap, overrideMap, refetchPeriod, thaiYear, payrollConfig, attendanceLoader]);
 
   const publishPeriod = useCallback(async () => {
     if (!period) return;
