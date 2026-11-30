@@ -1,3 +1,4 @@
+import { getCompanySetting, setCompanySettingCache } from "@/lib/companySettings";
 import { useState, useEffect, useRef } from "react";
 import { Palette, Type, Check, RotateCcw, Paintbrush, ChevronDown, ChevronUp } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
@@ -177,12 +178,9 @@ const mergeGlobalSettings = (raw: unknown): DisplaySettingsState => {
 
 const fetchGlobalDisplaySettings = async (): Promise<DisplaySettingsState | null> => {
   try {
-    const { data } = await supabase
-      .from("company_settings")
-      .select("value")
-      .eq("key", GLOBAL_DISPLAY_KEY)
-      .maybeSingle();
-    return data?.value ? mergeGlobalSettings(data.value) : null;
+    // Shared + batched with the other company_settings reads at page load.
+    const value = await getCompanySetting(GLOBAL_DISPLAY_KEY);
+    return value ? mergeGlobalSettings(value) : null;
   } catch {
     return null;
   }
@@ -203,6 +201,7 @@ const saveGlobalDisplaySettings = async (settings: DisplaySettingsState) => {
   } else {
     await supabase.from("company_settings").insert([{ key: GLOBAL_DISPLAY_KEY, value }]);
   }
+  setCompanySettingCache(GLOBAL_DISPLAY_KEY, value);
 };
 
 const loadFont = (googleFont?: string) => {

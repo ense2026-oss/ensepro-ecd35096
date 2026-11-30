@@ -27,13 +27,24 @@ export default defineConfig(() => ({
       output: {
         // Split heavy vendors into their own long-cacheable chunks so the
         // initial download stays small and repeat visits reuse the cache.
-        manualChunks: {
-          "vendor-react": ["react", "react-dom", "react-router-dom"],
-          "vendor-supabase": ["@supabase/supabase-js"],
-          "vendor-query": ["@tanstack/react-query", "@tanstack/react-query-persist-client", "@tanstack/query-async-storage-persister"],
-          "vendor-xlsx": ["xlsx", "xlsx-js-style"],
-          "vendor-pdf": ["jspdf", "jspdf-autotable"],
-          "vendor-charts": ["recharts"],
+        manualChunks(id: string) {
+          // Rollup parks its shared helpers (the dynamic-import preload helper and
+          // the CommonJS interop helper) in whichever chunk it likes — here that
+          // was vendor-pdf / vendor-charts, which made the entry statically import
+          // ~850 KB of jsPDF + recharts on EVERY first visit (even /login). Pin
+          // them to the always-needed react chunk instead.
+          if (id.includes("vite/preload-helper") || id.includes("commonjsHelpers")) return "vendor-react";
+
+          const m = id.match(/node_modules\/((?:@[^/]+\/)?[^/]+)\//);
+          if (!m) return undefined;
+          const pkg = m[1];
+          if (["react", "react-dom", "react-router-dom", "react-router", "@remix-run/router", "scheduler", "clsx"].includes(pkg)) return "vendor-react";
+          if (pkg.startsWith("@supabase/")) return "vendor-supabase";
+          if (pkg.startsWith("@tanstack/")) return "vendor-query";
+          if (["xlsx", "xlsx-js-style"].includes(pkg)) return "vendor-xlsx";
+          if (["jspdf", "jspdf-autotable"].includes(pkg)) return "vendor-pdf";
+          if (pkg === "recharts" || pkg.startsWith("d3-") || pkg === "victory-vendor" || pkg === "recharts-scale" || pkg === "react-smooth") return "vendor-charts";
+          return undefined;
         },
       },
     },

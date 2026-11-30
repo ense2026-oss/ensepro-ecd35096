@@ -14,15 +14,9 @@ export async function fetchAllRows<T = any>(
   buildQuery: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>,
   pageSize = 1000,
 ): Promise<T[]> {
-  const all: T[] = [];
-  for (let from = 0; ; from += pageSize) {
-    const { data, error } = await buildQuery(from, from + pageSize - 1);
-    if (error) throw new Error(error.message || "โหลดข้อมูลไม่สำเร็จ");
-    const chunk = data || [];
-    all.push(...(chunk as T[]));
-    if (chunk.length < pageSize) break;
-  }
-  return all;
+  // Delegates to the parallel version: page 1 first, then the remaining pages
+  // concurrently. Same result as the old sequential loop, ~N× fewer round-trips.
+  return fetchAllRowsFast<T>(buildQuery, pageSize);
 }
 
 /**
@@ -48,9 +42,9 @@ export async function fetchAllRowsFast<T = any>(
         return (data || []) as T[];
       }),
     );
-    // Cap at 10 concurrent pages to avoid runaway requests; after that fall
-    // back to waiting and issuing more if still needed.
-    if (remaining.length >= 10) break;
+    // Cap concurrent pages: Supabase answers 504 under burst load, so don't
+    // fire more than 6 at once; after that fall back to sequential paging.
+    if (remaining.length >= 6) break;
   }
 
   const pages = await Promise.all(remaining);
