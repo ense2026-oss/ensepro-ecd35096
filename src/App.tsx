@@ -41,7 +41,6 @@ const Contracts = lazy(() => import("@/pages/Contracts"));
 const ContractDetail = lazy(() => import("@/pages/ContractDetail"));
 const DayOff = lazy(() => import("@/pages/DayOff"));
 const NotFound = lazy(() => import("@/pages/NotFound"));
-const OAuthConsent = lazy(() => import("@/pages/OAuthConsent"));
 
 const PageLoader = (
   <div className="min-h-[40vh] flex items-center justify-center">
@@ -127,7 +126,6 @@ const AppRoutes = () => (
   <Routes>
     <Route path="/" element={<AuthRedirect />} />
     <Route path="/login" element={<LoginRoute />} />
-    <Route path="/.lovable/oauth/consent" element={P(<OAuthConsent />)} />
 
     <Route element={
       <ProtectedRoute>

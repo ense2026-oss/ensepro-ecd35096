@@ -2,9 +2,7 @@
 import jsPDF from "jspdf";
 import { supabase } from "@/integrations/supabase/client";
 import { formatCurrency } from "@/utils/taxCalculation";
-// Import the letterhead directly from src/assets so Vite bundles it (served by
-// Vercel). The old *.asset.json pointed at a Lovable /__l5e/ URL that 404s in
-// production, which is why the logo disappeared from the payslip.
+// Import the letterhead directly from src/assets so Vite bundles it.
 import letterheadImg from "@/assets/payslip-letterhead.jpg";
 
 const THAI_MONTHS = [
