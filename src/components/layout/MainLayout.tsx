@@ -48,7 +48,7 @@ const MainLayout = () => {
   const mainRef = useRef<HTMLElement>(null);
   const { user, loading, profileReady, currentUser, role } = useAuth();
   const { isImpersonating, impersonatedName, stopImpersonation, busy: impersonationBusy } = useImpersonation();
-  const { canAccessRoute, isSelfOnly, loading: permLoading } = usePermissions();
+  const { canAccessRoute, isSelfOnly, loading: permLoading, loaded: permLoaded, refreshPermissions } = usePermissions();
   const { modules: enabledModules, loading: modulesLoading } = useModuleSettings();
 
   // Reset scroll to the top of the page on every route change
@@ -92,6 +92,29 @@ const MainLayout = () => {
         <div className="flex flex-col items-center gap-3">
           <div className="w-8 h-8 border-3 border-primary border-t-transparent rounded-full animate-spin" />
           <p className="text-sm text-muted-foreground">กำลังโหลด...</p>
+        </div>
+      </div>
+    );
+  }
+
+  // The fetch finished but failed and there is no cached matrix: canAccessRoute
+  // would deny every module and silently bounce the user to /dashboard with an
+  // empty menu. Say what is happening instead (PermissionsContext keeps retrying
+  // in the background and this screen disappears as soon as it succeeds).
+  if (!permLoaded) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-background px-4">
+        <div className="flex flex-col items-center gap-3 text-center max-w-sm">
+          <div className="w-8 h-8 border-3 border-primary border-t-transparent rounded-full animate-spin" />
+          <p className="text-sm text-foreground">โหลดสิทธิ์การใช้งานไม่สำเร็จ กำลังลองใหม่อัตโนมัติ...</p>
+          <p className="text-xs text-muted-foreground">หากค้างนานเกิน 1 นาที กรุณาตรวจสอบอินเทอร์เน็ตหรือกดลองใหม่</p>
+          <button
+            type="button"
+            onClick={() => { void refreshPermissions(); }}
+            className="mt-1 px-4 py-2 rounded-md bg-primary text-primary-foreground text-sm"
+          >
+            ลองใหม่
+          </button>
         </div>
       </div>
     );

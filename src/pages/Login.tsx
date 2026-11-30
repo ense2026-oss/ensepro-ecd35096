@@ -92,7 +92,9 @@ const Login = () => {
       const { error: loginErr } = await auth.login(toLoginEmail(email), password.trim());
       setIsLoading(false);
       if (loginErr) {
-        setError("ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง กรุณาลองใหม่อีกครั้ง");
+        // AuthContext.login already returns a classified Thai message
+        // (wrong password / rate limited / server timeout / offline).
+        setError(loginErr);
         return;
       }
       // Route guard (LoginRoute) will redirect once auth state updates

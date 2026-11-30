@@ -58,6 +58,8 @@ const alwaysAccessible = ["/dashboard", "/notifications", "/profile"];
 interface PermissionsContextType {
   permissions: RolePermission[];
   loading: boolean;
+  /** true once the matrix has been fetched (or restored from cache) at least once */
+  loaded: boolean;
   canAccessRoute: (role: string, path: string) => boolean;
   canAction: (role: string, module: string, action: ActionKey) => boolean;
   getScope: (role: string, module: string) => Scope;
@@ -96,6 +98,12 @@ export const PermissionsProvider: React.FC<{ children: React.ReactNode }> = ({ c
   const [loaded, setLoaded] = useState(() => loadPermissionsCache().length > 0);
   const { user } = useAuth();
 
+  // A failed fetch used to be final: with no cached matrix (new device, private
+  // window, cleared storage) every known module stayed denied until a realtime
+  // event happened to fire. Retry with backoff until a fetch succeeds.
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout>>();
+  const retryAttemptRef = useRef(0);
+
   const fetchPermissions = useCallback(async () => {
     try {
       // withRetry: a 504 timeout here would otherwise leave permissions empty
@@ -111,9 +119,16 @@ export const PermissionsProvider: React.FC<{ children: React.ReactNode }> = ({ c
       const rows = (data as RolePermission[]) || [];
       setPermissions(rows);
       setLoaded(true);
+      retryAttemptRef.current = 0;
       try { localStorage.setItem(PERMS_CACHE_KEY, JSON.stringify(rows)); } catch {}
     } catch (e) {
       console.error("Failed to load permissions:", e);
+      // Always retry (capped delay): without a matrix the user is locked out, and
+      // with a stale cache a refresh is still wanted. Stops once a fetch succeeds.
+      if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+      const delay = Math.min(2000 * 2 ** retryAttemptRef.current, 30000);
+      retryAttemptRef.current += 1;
+      retryTimerRef.current = setTimeout(() => { void fetchPermissions(); }, delay);
     } finally {
       setLoading(false);
     }
@@ -121,7 +136,27 @@ export const PermissionsProvider: React.FC<{ children: React.ReactNode }> = ({ c
 
   useEffect(() => {
     fetchPermissions();
+    return () => {
+      if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+    };
   }, [fetchPermissions]);
+
+  // Coming back online / returning to the tab while still without a matrix:
+  // retry right away instead of waiting out the backoff.
+  useEffect(() => {
+    const retryNow = () => {
+      if (loaded) return;
+      if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+      void fetchPermissions();
+    };
+    const onVisible = () => { if (document.visibilityState === "visible") retryNow(); };
+    window.addEventListener("online", retryNow);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.removeEventListener("online", retryNow);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [loaded, fetchPermissions]);
 
   // Realtime: refresh permissions/roles instantly when admins or permissions change
   const debounceRef = useRef<ReturnType<typeof setTimeout>>();
@@ -218,6 +253,7 @@ export const PermissionsProvider: React.FC<{ children: React.ReactNode }> = ({ c
     <PermissionsContext.Provider value={{
       permissions,
       loading,
+      loaded,
       canAccessRoute,
       canAction,
       getScope,
@@ -240,6 +276,7 @@ export const PermissionsProvider: React.FC<{ children: React.ReactNode }> = ({ c
 const inertPermissionsContext: PermissionsContextType = {
   permissions: [],
   loading: true,
+  loaded: false,
   canAccessRoute: () => false,
   canAction: () => false,
   getScope: () => "self",

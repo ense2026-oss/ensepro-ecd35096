@@ -4,6 +4,7 @@ import type { User, Session } from "@supabase/supabase-js";
 import { useQueryClient } from "@tanstack/react-query";
 import { clearPersistedQueryCache } from "@/lib/queryPersist";
 import { withRetry } from "@/lib/retry";
+import { classifyAuthError } from "@/lib/authErrors";
 import { logInfo, logAction, logEventSync } from "@/lib/systemLog";
 import { isStoragePath, resolveEmployeePhotoUrls } from "@/lib/employeePhoto";
 
@@ -148,14 +149,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       // Only cache a fully successful lookup; never persist a transient failure.
       if (roleOk && empOk && newRole) {
         saveAuthCache({ userId, profile: newProfile, role: newRole, employeeId: empRow?.id ?? null, employeeData: empRow });
-      } else {
-        console.warn("profile/role lookup incomplete; keeping previous values", {
-          role: roleRes.error?.message,
-          employee: empRes.error?.message,
-        });
+        return true;
       }
+      console.warn("profile/role lookup incomplete; keeping previous values", {
+        role: roleRes.error?.message,
+        employee: empRes.error?.message,
+      });
+      return false;
     } catch (err) {
       console.error("Error fetching profile/role:", err);
+      return false;
     } finally {
       setProfileReady(true);
     }
@@ -163,6 +166,29 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const initialized = useRef(false);
   const lastFetchedUserId = useRef<string | null>(null);
+  const recoveryTimer = useRef<ReturnType<typeof setTimeout>>();
+
+  // fetchProfileAndRole already retries a few times, but if it still comes back
+  // incomplete (a longer Supabase hiccup) the role stays at the "employee"
+  // default — an admin would see an employee's menu until they reloaded by hand.
+  // Awaits the first attempt (callers rely on that), then keeps retrying in the
+  // background with backoff until the lookup is complete.
+  const loadProfileWithRecovery = useCallback(async (userId: string) => {
+    const run = async (attempt: number): Promise<void> => {
+      const ok = await fetchProfileAndRole(userId);
+      if (ok || attempt >= 5) return;
+      if (recoveryTimer.current) clearTimeout(recoveryTimer.current);
+      recoveryTimer.current = setTimeout(() => {
+        // Skip if the user logged out / switched account meanwhile.
+        if (lastFetchedUserId.current === userId) void run(attempt + 1);
+      }, Math.min(3000 * 2 ** attempt, 30000));
+    };
+    await run(0);
+  }, [fetchProfileAndRole]);
+
+  useEffect(() => () => {
+    if (recoveryTimer.current) clearTimeout(recoveryTimer.current);
+  }, []);
 
   useEffect(() => {
     const { data: { subscription } } = supabase.auth.onAuthStateChange(
@@ -192,7 +218,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             return;
           }
           lastFetchedUserId.current = newSession.user.id;
-          await fetchProfileAndRole(newSession.user.id);
+          await loadProfileWithRecovery(newSession.user.id);
         } else {
           lastFetchedUserId.current = null;
           setProfile(null);
@@ -225,9 +251,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setLoading(false);
           initialized.current = true;
           // refresh ข้อมูลจาก DB เบื้องหลัง
-          fetchProfileAndRole(uid);
+          void loadProfileWithRecovery(uid);
         } else {
-          await fetchProfileAndRole(uid);
+          await loadProfileWithRecovery(uid);
           setLoading(false);
           initialized.current = true;
         }
@@ -245,26 +271,56 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
 
     return () => subscription.unsubscribe();
-  }, [fetchProfileAndRole]);
+  }, [loadProfileWithRecovery]);
 
+  // Returns a ready-to-show Thai message (see classifyAuthError) — NOT the raw
+  // Supabase text — so the Login page can tell "wrong password" apart from
+  // "rate limited" / "server timeout" / "offline".
   const login = useCallback(async (email: string, password: string) => {
-    const { data, error } = await supabase.auth.signInWithPassword({ email, password });
-    if (error) {
-      logAction("warning", "auth", `เข้าสู่ระบบไม่สำเร็จ: ${email}`, { email, reason: error.message });
-      return { error: error.message };
-    }
-    logInfo("auth", `เข้าสู่ระบบสำเร็จ: ${email}`, { email, userId: data.user?.id });
+    // Transient failures (5xx / network) are retried; wrong password and 429
+    // never are (retrying a 429 only digs deeper into the per-IP limit).
+    const retryDelays = [700, 1800];
+    let attempt = 0;
+    for (;;) {
+      let result: Awaited<ReturnType<typeof supabase.auth.signInWithPassword>>;
+      try {
+        result = await supabase.auth.signInWithPassword({ email, password });
+      } catch (thrown) {
+        const e = thrown as { message?: string; name?: string };
+        result = { data: { user: null, session: null }, error: { message: e?.message ?? "Failed to fetch", name: e?.name ?? "AuthRetryableFetchError", status: 0 } } as typeof result;
+      }
+      const { data, error } = result;
 
-    // Pre-fetch profile ทันทีหลัง login สำเร็จ — ไม่ต้องรอ onAuthStateChange
-    if (data.user) {
-      lastFetchedUserId.current = data.user.id;
-      setUser(data.user);
-      setSession(data.session);
-      fetchProfileAndRole(data.user.id);
-    }
+      if (!error) {
+        logInfo("auth", `เข้าสู่ระบบสำเร็จ: ${email}`, { email, userId: data.user?.id, attempts: attempt + 1 });
 
-    return { error: null };
-  }, [fetchProfileAndRole]);
+        // Pre-fetch profile ทันทีหลัง login สำเร็จ — ไม่ต้องรอ onAuthStateChange
+        if (data.user) {
+          lastFetchedUserId.current = data.user.id;
+          setUser(data.user);
+          setSession(data.session);
+          void loadProfileWithRecovery(data.user.id);
+        }
+        return { error: null };
+      }
+
+      const classified = classifyAuthError(error);
+      if (classified.retryable && attempt < retryDelays.length) {
+        await new Promise((r) => setTimeout(r, retryDelays[attempt]));
+        attempt++;
+        continue;
+      }
+
+      logAction("warning", "auth", `เข้าสู่ระบบไม่สำเร็จ: ${email}`, {
+        email,
+        reason: error.message,
+        kind: classified.kind,
+        status: (error as { status?: number }).status ?? null,
+        attempts: attempt + 1,
+      });
+      return { error: classified.message };
+    }
+  }, [loadProfileWithRecovery]);
 
   const signup = useCallback(async (email: string, password: string, fullName: string, signupRole: AppRole = "employee") => {
     const { error } = await supabase.auth.signUp({

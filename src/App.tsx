@@ -4,7 +4,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { QueryClient } from "@tanstack/react-query";
 import { PersistQueryClientProvider } from "@tanstack/react-query-persist-client";
 import { queryPersister, QUERY_CACHE_MAX_AGE, QUERY_CACHE_VERSION } from "@/lib/queryPersist";
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { BrowserRouter, Routes, Route, Navigate, useSearchParams } from "react-router-dom";
 import { EmployeeProvider } from "@/contexts/EmployeeContext";
 import { BrandingProvider } from "@/contexts/BrandingContext";
@@ -102,8 +102,22 @@ const AuthRedirect = () => {
   // module is actually enabled. Wait for the settings to load before deciding
   // so we never bounce a mobile user into a disabled /check-in page.
   const { modules: moduleSettings, loading: modulesLoading } = useModuleSettings();
-  if (loading || modulesLoading) return null;
-  if (!user) return <Navigate to="/login" replace />;
+  // Don't wait for the module settings to learn the visitor isn't signed in —
+  // that left logged-out users on a blank page for as long as the settings
+  // request took (and indefinitely if it hung).
+  const [modulesWaitExpired, setModulesWaitExpired] = useState(false);
+  useEffect(() => {
+    const t = setTimeout(() => setModulesWaitExpired(true), 3000);
+    return () => clearTimeout(t);
+  }, []);
+  if (!loading && !user) return <Navigate to="/login" replace />;
+  if (loading || (modulesLoading && !modulesWaitExpired)) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-background">
+        <div className="w-8 h-8 border-3 border-primary border-t-transparent rounded-full animate-spin" />
+      </div>
+    );
+  }
   const isMobile = window.innerWidth < 1024;
   const checkInEnabled = moduleSettings['check-in'] !== false;
   return <Navigate to={isMobile && checkInEnabled ? "/check-in" : "/dashboard"} replace />;
