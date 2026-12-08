@@ -20,7 +20,7 @@
   - Project Settings → API Keys → ลบ secret key `sb_secret_…` ตัวที่ใช้ซ้อม (วันจริงสร้างตัวใหม่ ใช้ แล้วลบอีกครั้ง)
   - Account → Access Tokens → ลบ token `deploy-functions`
 - [ ] **A3. ตั้งค่า Auth ของโปรเจกต์ใหม่**: Authentication → URL Configuration → Site URL = `https://ensepro.com` และเพิ่มใน Redirect URLs (ตรวจว่า Sign-up ปิด, Anonymous ปิด, Confirm email เปิด)
-- [ ] **A4. ตรวจที่ Vercel**: Settings → Environment Variables ว่ามี `VITE_SUPABASE_URL`, `VITE_SUPABASE_PROJECT_ID`, `VITE_SUPABASE_PUBLISHABLE_KEY` ตั้งไว้หรือไม่ (ถ้ามี ค่าในนั้นชนะไฟล์ `.env` ใน repo ต้องแก้ให้ตรงตอนสวิตช์ ข้อ C3)
+- [x] **A4. ตรวจที่ Vercel (ทำแล้ว 2026-12-08)**: โปรเจกต์ `ensepro-ecd35096` ไม่มี Environment Variables ใดๆ ตั้งไว้ (ทั้ง Project และ Shared) → build ใช้ค่าจากไฟล์ `.env` ใน repo ล้วนๆ ดังนั้นการสวิตช์คือ commit แก้ `.env` อย่างเดียว (ไม่ต้องตั้งค่าใน Vercel)
 - [ ] **A5. อุปกรณ์สแกนหน้า (ADMS)**: ตอนนี้ชี้ไปที่ `…typckluzuzpxznrlrprq.supabase.co/functions/v1/facescan-adms` ต้องเปลี่ยนเป็น `https://ykakcneaozadkzreypag.supabase.co/functions/v1/facescan-adms` ตอนสวิตช์ (ข้อ C7) → เตรียมวิธีเข้าหน้าตั้งค่าเครื่อง และยืนยันว่าเครื่องเก็บบันทึกไว้ในเครื่องแล้วส่งย้อนหลังได้ ถ้าไม่ได้ ให้ใช้ปุ่มนำเข้าไฟล์สแกนในหน้าเวลาทำงาน (FaceScanFileImportDialog) ย้อนหลัง
 - [ ] **A6. นัดช่วงปิดปรับปรุง** (แนะนำช่วงเย็น/วันหยุด ใช้เวลารวมประมาณ 60–90 นาที, ช่วงที่ผู้ใช้ใช้ไม่ได้ประมาณ 45 นาที) แจ้งพนักงานว่า **ทุกคนต้องล็อกอินใหม่ 1 ครั้ง** (รหัสผ่านเดิมใช้ได้ เซสชันเดิมไม่ย้ายตาม)
 - [ ] **A7. ตรวจเครื่องมือ**: Docker Desktop เปิดอยู่, `git pull` ล่าสุด, ลบ container ซ้อมเก่า `docker rm -f ensepro-src ensepro-tgt2` และ `docker network rm ensepro-net`
@@ -61,7 +61,7 @@
 - [ ] **C1. สร้าง branch/commit เตรียมไว้** แก้ 2 ไฟล์ให้ชี้โปรเจกต์ใหม่ (publishable key เป็นค่าสาธารณะ commit ได้):
   - `.env`: `VITE_SUPABASE_URL`, `VITE_SUPABASE_PROJECT_ID`, `VITE_SUPABASE_PUBLISHABLE_KEY` (และ `SUPABASE_*` ที่มีในไฟล์)
   - `supabase/config.toml`: `project_id = "ykakcneaozadkzreypag"`
-- [ ] **C2. ตั้ง Vercel Environment Variables** (Production) 3 ตัวด้านบนให้ตรงกับค่าใหม่ ถ้า A4 พบว่ามีอยู่
+- [x] **C2. Vercel Environment Variables**: ไม่ต้องทำ (ตรวจแล้วว่าไม่มีตัวแปรใน Vercel ใช้ `.env` ใน repo)
 - [ ] **C3. Push ขึ้น main** (Vercel build ใหม่อัตโนมัติ ประมาณ 1–3 นาที) → เปิด https://ensepro.com แบบหน้าต่างไม่ระบุตัวตน
 - [ ] **C4. ทดสอบบนเว็บจริง**: ล็อกอินแอดมิน / พนักงานทั่วไป, รูปพนักงาน, ลงเวลา (Check-in), ยื่นใบลา + แนบไฟล์, อนุมัติ, ดูสลิป, รีเซ็ตรหัสผ่านบัญชีทดสอบ (edge function), Realtime (เปิด 2 หน้าต่าง แก้ข้อมูลแล้วดูอีกหน้าอัปเดต)
 - [ ] **C5. GitHub Secrets** (Settings → Secrets and variables → Actions) อัปเดต `SUPABASE_URL` = `https://ykakcneaozadkzreypag.supabase.co` และ `SUPABASE_ANON_KEY` = publishable key ใหม่ แล้วรัน workflow "Supabase keepalive" ด้วยมือ (Run workflow) ต้องได้ HTTP 200
