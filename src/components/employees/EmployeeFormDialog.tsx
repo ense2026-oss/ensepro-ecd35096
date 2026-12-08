@@ -220,8 +220,9 @@ const EmployeeFormDialog = ({ open, onOpenChange, employee, onSave }: EmployeeFo
       setErrors([]);
       setSaving(false);
       setUsernameInput(employee?.username || "");
-      setNewPassword("");
-      setShowNewPassword(false);
+      // เพิ่มพนักงานใหม่: ตั้งต้นรหัสผ่านเป็นค่าเริ่มต้น (แก้ได้) และแสดงให้เห็นเลย
+      setNewPassword(employee ? "" : DEFAULT_PASSWORD);
+      setShowNewPassword(!employee);
     }
   }, [open, employee]);
 
@@ -258,6 +259,7 @@ const EmployeeFormDialog = ({ open, onOpenChange, employee, onSave }: EmployeeFo
     if (!isEdit) {
       if (!newUsernameValue) errs.push("กรุณากรอกชื่อผู้ใช้ เพื่อสร้างบัญชีเข้าใช้งานให้พนักงาน");
       else if (!/^[a-z0-9._-]+$/.test(newUsernameValue)) errs.push("ชื่อผู้ใช้ใช้ได้เฉพาะ a-z, 0-9, . _ - (ห้ามเว้นวรรค/ภาษาไทย)");
+      if (newPassword.length < 6) errs.push("รหัสผ่านต้องมีอย่างน้อย 6 ตัวอักษร");
     }
 
     // ตรวจชื่อผู้ใช้/รหัสผ่านใหม่ (เฉพาะโหมดแก้ไขของพนักงานที่มีบัญชีเข้าสู่ระบบ)
@@ -284,7 +286,7 @@ const EmployeeFormDialog = ({ open, onOpenChange, employee, onSave }: EmployeeFo
       if (!isEdit) {
         savedUsername = newUsernameValue;
         savedEmail = `${newUsernameValue}@${LOGIN_EMAIL_DOMAIN}`;
-        savedInitialPassword = DEFAULT_PASSWORD;
+        savedInitialPassword = newPassword;
       }
       const isOwn = !!employee && !!currentUser?.employeeId && currentUser.employeeId === employee.id;
 
@@ -523,13 +525,30 @@ const EmployeeFormDialog = ({ open, onOpenChange, employee, onSave }: EmployeeFo
                 </div>
                 <div className="space-y-1.5">
                   <label className="text-xs font-medium text-muted-foreground flex items-center gap-1.5">
-                    <KeyRound className="w-3.5 h-3.5" /> รหัสผ่านเริ่มต้น
+                    <KeyRound className="w-3.5 h-3.5" /> รหัสผ่าน <span className="text-destructive">*</span>
                   </label>
-                  <input
-                    type="text" value={DEFAULT_PASSWORD} readOnly disabled
-                    className="w-full px-3 py-2 text-sm rounded-xl border border-border bg-muted/30 font-mono disabled:opacity-60"
-                  />
-                  <p className="text-[10px] text-muted-foreground">พนักงานเข้าสู่ระบบด้วยชื่อผู้ใช้ + รหัสผ่านนี้ แล้วเปลี่ยนรหัสผ่านเองได้ภายหลัง</p>
+                  <div className="relative">
+                    <input
+                      type={showNewPassword ? "text" : "password"}
+                      value={newPassword}
+                      onChange={(e) => setNewPassword(e.target.value)}
+                      placeholder={DEFAULT_PASSWORD}
+                      autoComplete="new-password"
+                      className="w-full px-3 py-2 pr-10 text-sm rounded-xl border border-border bg-muted/30 outline-none focus:ring-2 focus:ring-primary/30 transition-all font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowNewPassword((v) => !v)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors"
+                      title={showNewPassword ? "ซ่อนรหัสผ่าน" : "แสดงรหัสผ่าน"}
+                      aria-label={showNewPassword ? "ซ่อนรหัสผ่าน" : "แสดงรหัสผ่าน"}
+                    >
+                      {showNewPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                  <p className="text-[10px] text-muted-foreground">
+                    ตั้งต้นเป็น {DEFAULT_PASSWORD} แก้ได้ (อย่างน้อย 6 ตัวอักษร) · พนักงานเปลี่ยนรหัสผ่านเองได้ภายหลัง
+                  </p>
                 </div>
               </div>
             </>

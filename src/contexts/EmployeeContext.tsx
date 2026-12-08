@@ -448,7 +448,7 @@ export const EmployeeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         const { data: fnData, error: fnError } = await supabase.functions.invoke("create-employee-auth", {
           body: {
             email: loginEmail,
-            password: DEFAULT_PASSWORD,
+            password: emp.initialPassword || DEFAULT_PASSWORD,
             fullName,
             role: emp.role || "Employee",
             employeeId: empId,
