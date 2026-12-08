@@ -259,6 +259,11 @@ interface EmployeeContextType {
 
 const EmployeeContext = createContext<EmployeeContextType | undefined>(undefined);
 
+/** รหัสผ่านเริ่มต้นของบัญชีที่สร้างให้พนักงานใหม่ (ตรงกับที่ใช้ตอนนำเข้า/รีเซ็ตทั้งองค์กร) */
+export const DEFAULT_PASSWORD = "123456";
+/** อีเมลเข้าสู่ระบบ = <ชื่อผู้ใช้>@ensepro.com — หน้า Login เติมโดเมนนี้ให้เองเมื่อพิมพ์แค่ชื่อผู้ใช้ */
+export const LOGIN_EMAIL_DOMAIN = "ensepro.com";
+
 export const EmployeeProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [loading, setLoading] = useState(true);
@@ -371,7 +376,19 @@ export const EmployeeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, [userId, fetchEmployees]);
 
   const addEmployee = useCallback(async (emp: Omit<Employee, "id">) => {
-    const dbData = employeeToDb(emp as Partial<Employee>);
+    // ตรวจซ้ำก่อนเพิ่ม: ชื่อผู้ใช้/อีเมลเข้าสู่ระบบซ้ำจะทำให้สร้างบัญชีไม่ได้ ทั้งที่ข้อมูลพนักงานถูกบันทึกไปแล้ว
+    const loginEmail = (emp.email || "").replace(/\s+/g, "").trim().toLowerCase();
+    if (loginEmail) {
+      const { data: clash } = await supabase
+        .from("employees")
+        .select("id")
+        .eq("email", loginEmail)
+        .limit(1);
+      if (clash && clash.length > 0) {
+        throw new Error(`อีเมลเข้าสู่ระบบ "${loginEmail}" ถูกใช้แล้ว กรุณาใช้ชื่อผู้ใช้อื่น`);
+      }
+    }
+    const dbData = employeeToDb({ ...emp, email: loginEmail || emp.email } as Partial<Employee>);
     // อย่าเก็บ base64 ลงแถว — อัปโหลดขึ้น Storage หลัง insert (ตอนนั้นถึงจะมี id)
     const newPhotoData =
       typeof dbData.photo_url === "string" && dbData.photo_url.startsWith("data:") ? dbData.photo_url : null;
@@ -380,9 +397,11 @@ export const EmployeeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     if (error) { console.error("Add employee error:", error); throw error; }
 
     const empId = data.id;
+    let uploadedPhotoPath: string | null = null;
     if (newPhotoData) {
       try {
         const path = await uploadEmployeePhoto(empId, newPhotoData);
+        uploadedPhotoPath = path;
         await supabase.from("employees").update({ photo_url: path }).eq("id", empId);
       } catch (e) {
         console.warn("Upload employee photo failed, keeping inline:", e);
@@ -420,30 +439,40 @@ export const EmployeeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
 
     // Create auth account for the new employee
-    if (emp.email) {
+    // ต้องสำเร็จจริง: ถ้าสร้างบัญชีไม่ได้ให้ย้อนกลับแถวพนักงานที่เพิ่งเพิ่ม แล้วแจ้งสาเหตุ
+    // (เดิมกลืน error ไว้เงียบ ๆ ทำให้ขึ้นว่าสำเร็จแต่พนักงานเข้าสู่ระบบไม่ได้)
+    if (loginEmail) {
+      let authFailure = "";
       try {
-        const defaultPassword = "Test1234!";
         const fullName = `${emp.firstName} ${emp.lastName}`.trim();
         const { data: fnData, error: fnError } = await supabase.functions.invoke("create-employee-auth", {
           body: {
-            email: emp.email,
-            password: defaultPassword,
+            email: loginEmail,
+            password: DEFAULT_PASSWORD,
             fullName,
             role: emp.role || "Employee",
             employeeId: empId,
           },
         });
-        if (fnError) {
-          console.warn("Auth account skipped:", fnError);
-        } else if (fnData?.skipped) {
-          console.warn("Auth account skipped (invalid email):", fnData.error);
-        } else if (fnData?.error) {
-          console.warn("Auth account error:", fnData.error);
-        } else {
-          console.log("Auth account created for", emp.email);
+        if (fnData?.error) authFailure = fnData.error;
+        else if (fnError) authFailure = fnError.message || "เรียกฟังก์ชันสร้างบัญชีไม่สำเร็จ";
+      } catch (authErr: any) {
+        authFailure = authErr?.message || "สร้างบัญชีไม่สำเร็จ";
+      }
+      if (authFailure) {
+        console.error("Create auth account failed:", authFailure);
+        try {
+          await supabase.from("employees").delete().eq("id", empId);
+          await removeEmployeePhoto(uploadedPhotoPath);
+        } catch (rollbackErr) {
+          console.error("Rollback of new employee failed:", rollbackErr);
         }
-      } catch (authErr) {
-        console.warn("Auth account creation skipped:", authErr);
+        await fetchEmployees();
+        throw new Error(
+          /already|registered|exists/i.test(authFailure)
+            ? `สร้างบัญชีไม่สำเร็จ: อีเมล "${loginEmail}" มีบัญชีเข้าสู่ระบบอยู่แล้ว กรุณาใช้ชื่อผู้ใช้อื่น`
+            : `สร้างบัญชีเข้าสู่ระบบไม่สำเร็จ (ยังไม่ได้เพิ่มพนักงาน): ${authFailure}`,
+        );
       }
     }
 

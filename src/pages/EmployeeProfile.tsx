@@ -771,7 +771,7 @@ const EmployeeProfile = () => {
               {(canEditRestricted || isOwnProfile) ? (
                 <>
                   <p className="text-sm font-medium font-mono tracking-wider">
-                    {showInitialPassword ? (emp.initialPassword || "Password123!") : "••••••••"}
+                    {showInitialPassword ? (emp.initialPassword || "—") : "••••••••"}
                   </p>
                   <button type="button" onClick={() => setShowInitialPassword(!showInitialPassword)} className="text-muted-foreground hover:text-foreground transition-colors" title={showInitialPassword ? "ซ่อนรหัสผ่าน" : "แสดงรหัสผ่าน"}>
                     {showInitialPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}

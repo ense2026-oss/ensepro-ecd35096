@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useMemo } from "react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogBody, DialogFooter } from "@/components/ui/dialog";
 import { Save, X, ScanFace, Upload, Camera, Loader2, Eye, EyeOff, KeyRound } from "lucide-react";
-import type { Employee } from "@/contexts/EmployeeContext";
+import { DEFAULT_PASSWORD, LOGIN_EMAIL_DOMAIN, type Employee } from "@/contexts/EmployeeContext";
 import { useOrg } from "@/contexts/OrgContext";
 import { useAuth } from "@/contexts/AuthContext";
 import { usePermissions } from "@/contexts/PermissionsContext";
@@ -249,10 +249,16 @@ const EmployeeFormDialog = ({ open, onOpenChange, employee, onSave }: EmployeeFo
     if (!form.lastName.trim()) errs.push("กรุณากรอกนามสกุล");
     if (!form.dept.trim() || form.dept === "-- เลือกสังกัด --") errs.push("กรุณาเลือกสังกัด");
     if (!form.position.trim() || form.position === "-- เลือกตำแหน่ง --") errs.push("กรุณาเลือกตำแหน่ง");
-    if (form.email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim()))
+    if (isEdit && form.email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim()))
       errs.push("รูปแบบอีเมลไม่ถูกต้อง");
-    if (!isEdit && !form.email.trim()) errs.push("กรุณากรอกอีเมล เพื่อสร้างบัญชีเข้าใช้งานให้พนักงาน");
     if (!form.role.trim() || isUnknownRole) errs.push("กรุณาเลือกสิทธิ์การใช้งานจากรายการในหน้าตั้งค่า");
+
+    // เพิ่มพนักงานใหม่: ชื่อผู้ใช้เป็นตัวกำหนดบัญชีเข้าสู่ระบบ (<ชื่อผู้ใช้>@ensepro.com, รหัสผ่านเริ่มต้น 123456)
+    const newUsernameValue = usernameInput.trim().toLowerCase();
+    if (!isEdit) {
+      if (!newUsernameValue) errs.push("กรุณากรอกชื่อผู้ใช้ เพื่อสร้างบัญชีเข้าใช้งานให้พนักงาน");
+      else if (!/^[a-z0-9._-]+$/.test(newUsernameValue)) errs.push("ชื่อผู้ใช้ใช้ได้เฉพาะ a-z, 0-9, . _ - (ห้ามเว้นวรรค/ภาษาไทย)");
+    }
 
     // ตรวจชื่อผู้ใช้/รหัสผ่านใหม่ (เฉพาะโหมดแก้ไขของพนักงานที่มีบัญชีเข้าสู่ระบบ)
     const nextUsername = usernameInput.trim().toLowerCase();
@@ -275,6 +281,11 @@ const EmployeeFormDialog = ({ open, onOpenChange, employee, onSave }: EmployeeFo
       let savedUsername = form.username;
       let savedEmail = form.email.trim();
       let savedInitialPassword = form.initialPassword;
+      if (!isEdit) {
+        savedUsername = newUsernameValue;
+        savedEmail = `${newUsernameValue}@${LOGIN_EMAIL_DOMAIN}`;
+        savedInitialPassword = DEFAULT_PASSWORD;
+      }
       const isOwn = !!employee && !!currentUser?.employeeId && currentUser.employeeId === employee.id;
 
       // 1) เปลี่ยนชื่อผู้ใช้ (Auth + employees + profiles ผ่าน service-role)
@@ -418,7 +429,17 @@ const EmployeeFormDialog = ({ open, onOpenChange, employee, onSave }: EmployeeFo
             <InputField label="วันออกบัตร" value={form.idIssueDate} onChange={set("idIssueDate")} placeholder="YYYY-MM-DD" />
             <InputField label="วันหมดอายุบัตร" value={form.idExpireDate} onChange={set("idExpireDate")} placeholder="YYYY-MM-DD" />
             <InputField label="เบอร์โทรศัพท์" value={form.phone} onChange={set("phone")} type="tel" />
-            <InputField label="อีเมล" value={form.email} onChange={set("email")} type="email" disabled={lockSensitive} hint="แก้ไขได้เฉพาะ admin และ hr" />
+            {isEdit ? (
+              <InputField label="อีเมล" value={form.email} onChange={set("email")} type="email" disabled={lockSensitive} hint="แก้ไขได้เฉพาะ admin และ hr" />
+            ) : (
+              <InputField
+                label="อีเมล (เข้าสู่ระบบ)"
+                value={`${usernameInput.trim().toLowerCase() || "ชื่อผู้ใช้"}@${LOGIN_EMAIL_DOMAIN}`}
+                onChange={() => {}}
+                disabled
+                hint="สร้างอัตโนมัติจากชื่อผู้ใช้ด้านล่าง"
+              />
+            )}
           </div>
 
           {/* ที่อยู่ */}
@@ -477,6 +498,42 @@ const EmployeeFormDialog = ({ open, onOpenChange, employee, onSave }: EmployeeFo
               }
             />
           </div>
+
+          {/* บัญชีเข้าสู่ระบบ — โหมดเพิ่มพนักงานใหม่: กำหนดชื่อผู้ใช้ รหัสผ่านเริ่มต้นเป็น 123456 */}
+          {!isEdit && (
+            <>
+              <SectionLabel>บัญชีเข้าสู่ระบบ</SectionLabel>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-muted-foreground">
+                    ชื่อผู้ใช้ (สำหรับเข้าสู่ระบบ) <span className="text-destructive">*</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={usernameInput}
+                    onChange={(e) => setUsernameInput(e.target.value.toLowerCase().replace(/\s+/g, ""))}
+                    placeholder="เช่น somchai.j"
+                    autoComplete="off"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    className="w-full px-3 py-2 text-sm rounded-xl border border-border bg-muted/30 outline-none focus:ring-2 focus:ring-primary/30 transition-all font-mono"
+                  />
+                  <p className="text-[10px] text-muted-foreground">ใช้ a-z, 0-9, . _ - เท่านั้น</p>
+                </div>
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-muted-foreground flex items-center gap-1.5">
+                    <KeyRound className="w-3.5 h-3.5" /> รหัสผ่านเริ่มต้น
+                  </label>
+                  <input
+                    type="text" value={DEFAULT_PASSWORD} readOnly disabled
+                    className="w-full px-3 py-2 text-sm rounded-xl border border-border bg-muted/30 font-mono disabled:opacity-60"
+                  />
+                  <p className="text-[10px] text-muted-foreground">พนักงานเข้าสู่ระบบด้วยชื่อผู้ใช้ + รหัสผ่านนี้ แล้วเปลี่ยนรหัสผ่านเองได้ภายหลัง</p>
+                </div>
+              </div>
+            </>
+          )}
 
           {/* บัญชีเข้าสู่ระบบ — เฉพาะโหมดแก้ไขและผู้ที่มีสิทธิ์ (admin/hr) */}
           {isEdit && canEditUsername && (
