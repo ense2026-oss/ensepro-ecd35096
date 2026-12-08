@@ -1,0 +1,13 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1796739109746,
+      "tag": "0000_20261208150000_handle_new_user_ignore_user_metadata_role",
+      "breakpoints": true
+    }
+  ]
+}
