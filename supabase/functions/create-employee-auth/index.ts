@@ -2,7 +2,7 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.49.1";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-supabase-client-platform, x-supabase-client-platform-version, x-supabase-client-runtime, x-supabase-client-runtime-version",
 };
 
 Deno.serve(async (req) => {
@@ -11,7 +11,45 @@ Deno.serve(async (req) => {
   }
 
   try {
+    const json = (b: unknown, s: number) =>
+      new Response(JSON.stringify(b), { status: s, headers: { ...corsHeaders, "Content-Type": "application/json" } });
+
+    // ── ตรวจผู้เรียก ─────────────────────────────────────────────────────
+    // ฟังก์ชันนี้สร้างบัญชีล็อกอินพร้อมสิทธิ์ใดก็ได้ ห้ามเปิดให้ใครเรียกด้วยคีย์สาธารณะ:
+    // ต้องล็อกอินอยู่ และเป็น admin/hr หรือ role ที่มีสิทธิ์ "เพิ่ม" ในโมดูลพนักงาน
+    const authHeader = req.headers.get("Authorization");
+    if (!authHeader?.startsWith("Bearer ")) return json({ error: "Unauthorized: ต้องเข้าสู่ระบบก่อน" }, 401);
+
+    const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
+    const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+    const anonKey = Deno.env.get("SUPABASE_ANON_KEY")!;
+
+    const caller = createClient(supabaseUrl, anonKey, { global: { headers: { Authorization: authHeader } } });
+    const { data: ures, error: uerr } = await caller.auth.getUser();
+    if (uerr || !ures?.user) return json({ error: "Invalid session" }, 401);
+
+    const supabaseAdmin = createClient(supabaseUrl, serviceRoleKey, {
+      auth: { autoRefreshToken: false, persistSession: false },
+    });
+
+    const { data: callerRoles } = await supabaseAdmin.from("user_roles").select("role_name").eq("user_id", ures.user.id);
+    const callerNames = (callerRoles || []).map((r: { role_name: string }) => (r.role_name || "").toLowerCase());
+    const callerIsAdmin = callerNames.includes("admin");
+    let allowed = callerIsAdmin || callerNames.includes("hr");
+    if (!allowed) {
+      const { data: canAdd } = await supabaseAdmin.rpc("can_access_module", {
+        _user_id: ures.user.id, _module: "employee", _action: "add",
+      });
+      allowed = canAdd === true;
+    }
+    if (!allowed) return json({ error: "Forbidden: ไม่มีสิทธิ์เพิ่มพนักงาน" }, 403);
+
     const body = await req.json();
+
+    // เฉพาะ admin เท่านั้นที่สร้างบัญชี admin ได้ (กัน HR/role อื่นยกสิทธิ์ตัวเอง)
+    if (String(body.role || "").trim().toLowerCase() === "admin" && !callerIsAdmin) {
+      return json({ error: "Forbidden: เฉพาะ admin เท่านั้นที่สร้างบัญชีสิทธิ์ admin ได้" }, 403);
+    }
     // Sanitize email: remove all whitespace
     const email = (body.email || "").replace(/\s+/g, "").trim().toLowerCase();
     const { password, fullName, role, employeeId } = body;
@@ -33,14 +71,7 @@ Deno.serve(async (req) => {
       });
     }
 
-    const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
-    const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-    
     console.log("Creating auth user for:", email, "with role:", role);
-
-    const supabaseAdmin = createClient(supabaseUrl, serviceRoleKey, {
-      auth: { autoRefreshToken: false, persistSession: false },
-    });
 
     // Normalize the role coming from the employee form. Base roles map to the
     // app_role enum; custom roles from the settings page are kept verbatim in
