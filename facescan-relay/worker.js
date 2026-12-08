@@ -3,7 +3,7 @@
 // Forwards /iclock/* device traffic to the facescan-adms Edge Function.
 
 const ADMS_FN_URL =
-  "https://typckluzuzpxznrlrprq.supabase.co/functions/v1/facescan-adms";
+  "https://ykakcneaozadkzreypag.supabase.co/functions/v1/facescan-adms";
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",

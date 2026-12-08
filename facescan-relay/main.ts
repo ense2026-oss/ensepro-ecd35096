@@ -16,7 +16,7 @@
 
 // The facescan-adms Edge Function base URL (no trailing slash).
 const ADMS_FN_URL =
-  "https://typckluzuzpxznrlrprq.supabase.co/functions/v1/facescan-adms";
+  "https://ykakcneaozadkzreypag.supabase.co/functions/v1/facescan-adms";
 
 // Allow the HR web app to run connectivity tests from the browser.
 const CORS = {
