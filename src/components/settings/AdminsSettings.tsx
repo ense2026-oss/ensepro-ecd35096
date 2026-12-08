@@ -161,6 +161,7 @@ const AdminsSettings = () => {
         open={deleteOpen}
         onOpenChange={setDeleteOpen}
         employeeName={deleting ? `${deleting.prefix}${deleting.firstName} ${deleting.lastName}` : ""}
+        confirmText={deleting ? `${deleting.firstName} ${deleting.lastName}` : ""}
         onConfirm={handleDeleteConfirm}
       />
     </div>

@@ -187,6 +187,20 @@ const Employees = () => {
     }
   };
 
+  // ทางเลือกแทนการลบ: ตั้งเป็นพ้นสภาพ ข้อมูลและประวัติทั้งหมดยังอยู่
+  const handleMarkInactive = async () => {
+    if (!deletingEmployee) return;
+    try {
+      await updateEmployee(deletingEmployee.id, { status: "inactive" });
+      toast.success(`ตั้ง ${deletingEmployee.firstName} เป็นพ้นสภาพแล้ว`);
+    } catch (err: any) {
+      toast.error("ตั้งเป็นพ้นสภาพไม่สำเร็จ: " + (err?.message || "เกิดข้อผิดพลาด"));
+    } finally {
+      setDeleteOpen(false);
+      setDeletingEmployee(null);
+    }
+  };
+
   const handleDeleteConfirm = async () => {
     if (deletingEmployee) {
       try {
@@ -579,7 +593,9 @@ const Employees = () => {
       <EmployeeFormDialog open={formOpen} onOpenChange={setFormOpen} employee={editingEmployee} onSave={handleFormSave} />
       <DeleteEmployeeDialog open={deleteOpen} onOpenChange={setDeleteOpen}
         employeeName={deletingEmployee ? `${deletingEmployee.prefix}${deletingEmployee.firstName} ${deletingEmployee.lastName}` : ""}
-        onConfirm={handleDeleteConfirm} />
+        confirmText={deletingEmployee ? `${deletingEmployee.firstName} ${deletingEmployee.lastName}` : ""}
+        onConfirm={handleDeleteConfirm}
+        onMarkInactive={handleMarkInactive} />
       <ImportEmployeesDialog open={importOpen} onOpenChange={setImportOpen} />
       <ExportEmployeesDialog open={exportOpen} onOpenChange={setExportOpen} employees={filtered} />
     </div>
