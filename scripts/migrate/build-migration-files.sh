@@ -31,6 +31,11 @@ filter() { sed -E '/sandbox_exec/d; /^ALTER DEFAULT PRIVILEGES/d; /^CREATE SCHEM
 echo "10_schema_public.sql"
 {
   echo "-- ENSEPro: โครงสร้าง schema public (สร้างโดย build-migration-files.sh)"
+  echo "-- โปรเจกต์ Supabase ใหม่ให้สิทธิ์เริ่มต้น (TRUNCATE/REFERENCES/TRIGGER/MAINTAIN) แก่ anon/authenticated/service_role กับตารางที่สร้างใหม่"
+  echo "-- ถอนออกก่อนสร้างตาราง เพื่อให้สิทธิ์เหลือเฉพาะที่ต้นทางกำหนดไว้ (ตารางใหม่ในอนาคตต้อง GRANT เอง)"
+  echo "ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public REVOKE ALL ON TABLES FROM anon, authenticated, service_role;"
+  echo "ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public REVOKE ALL ON SEQUENCES FROM anon, authenticated, service_role;"
+  echo "ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public REVOKE ALL ON FUNCTIONS FROM anon, authenticated, service_role;"
   dump -s -n public --no-owner | filter
 } > "$OUT/10_schema_public.sql"
 
