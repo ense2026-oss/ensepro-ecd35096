@@ -96,6 +96,9 @@ const Sidebar = ({ collapsed, onToggle, onNavigate }: SidebarProps) => {
     items: section.items.filter((item) => {
       // Role-based access (from DB permissions)
       if (!canAccessRoute(role, item.path)) return false;
+      // Roles limited to their own record (e.g. employee) don't get the employee
+      // directory menu — their own profile stays reachable from the user menu.
+      if (item.path === "/employees" && permSelfOnly(role, item.path)) return false;
       // Module settings
       const moduleId = pathToModule[item.path];
       if (moduleId && enabledModules[moduleId] === false) return false;

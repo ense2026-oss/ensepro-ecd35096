@@ -52,6 +52,8 @@ const MobileFooterNav = React.forwardRef<HTMLDivElement>((_, ref) => {
 
   const menuItems = allMenuItems.filter((item) => {
     if (!canAccessRoute(role, item.path)) return false;
+    // Self-only roles (e.g. employee) don't get the employee directory menu.
+    if (item.path === "/employees" && isSelfOnly(role, item.path)) return false;
     if (item.hideOnMobile && isMobile) return false;
     if (isMobile && item.hideOnMobileForRoles?.includes(role.toLowerCase())) return false;
     const moduleId = pathToModuleMap[item.path];
