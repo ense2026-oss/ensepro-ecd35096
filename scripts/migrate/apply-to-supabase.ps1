@@ -18,6 +18,7 @@ param(
   [Parameter(Mandatory = $true)][string]$Dir,
   [string]$ExpectedRef = "ykakcneaozadkzreypag",
   [switch]$AllowNonEmpty,
+  [switch]$VerifyOnly,          # ไม่นำเข้าอะไร - แค่ตรวจจำนวนแถวและโครงสร้างของปลายทางเทียบกับต้นทาง
   [switch]$Reset,               # ล้างปลายทางก่อนนำเข้า (ลบ public + ผู้ใช้ทั้งหมด) - ต้องพิมพ์ RESET ยืนยัน
   [string]$DockerNetwork = ""   # ใช้ตอนทดสอบกับฐานข้อมูลในเครื่องเท่านั้น
 )
@@ -62,6 +63,7 @@ try {
   $probe = Invoke-Psql @("-At", "-c", "select (select count(*) from pg_tables where schemaname='public') || ',' || (select count(*) from auth.users) || ',' || current_setting('server_version')")
   Write-Host "ปลายทาง (ตารางใน public, ผู้ใช้, เวอร์ชัน): $probe"
   $parts = ("$probe").Trim().Split(",")
+  if ($VerifyOnly) { $Reset = $false; $AllowNonEmpty = $true }
   if ($Reset) {
     $confirm = Read-Host "จะลบทุกอย่างใน public และผู้ใช้ทั้งหมดของโปรเจกต์ $ExpectedRef - พิมพ์ RESET เพื่อยืนยัน"
     if ($confirm -cne "RESET") { throw "ยกเลิก" }
@@ -71,10 +73,10 @@ try {
   }
   if (($parts[0] -ne "0" -or $parts[1] -ne "0") -and -not $AllowNonEmpty) { throw "ปลายทางไม่ว่างเปล่า - หยุด (ถ้าตั้งใจให้ใส่ -AllowNonEmpty)" }
 
-  foreach ($f in "10_schema_public.sql","20_data_auth.sql","30_data_public.sql","40_storage_auth_objects.sql","50_realtime.sql") {
+  if (-not $VerifyOnly) { foreach ($f in "10_schema_public.sql","20_data_auth.sql","30_data_public.sql","40_storage_auth_objects.sql","50_realtime.sql") {
     Write-Host "รัน $f ..." -ForegroundColor Cyan
     Invoke-Psql @("-q", "-1", "-f", "/in/$f") | Out-Null
-  }
+  } }
 
   Write-Host "ตรวจจำนวนแถวและโครงสร้าง..." -ForegroundColor Cyan
   $counts = Invoke-Psql @("-At", "-f", "/in/counts.sql")
