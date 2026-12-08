@@ -1,0 +1,4 @@
+# สคริปต์ย้ายระบบ: .sh/.sql ต้องเป็น LF (bash/psql ใน Docker อ่าน CRLF ไม่ได้), .ps1 เป็น CRLF
+scripts/migrate/*.sh text eol=lf
+scripts/migrate/*.sql text eol=lf
+scripts/migrate/*.ps1 text eol=crlf
