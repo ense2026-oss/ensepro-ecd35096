@@ -276,6 +276,10 @@ export const EmployeeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const rerunRef = useRef(false);
   // id พนักงานที่ผู้ใช้ปัจจุบัน "มีสิทธิ์เห็น" ข้อมูลอ่อนไหว — ถ้าไม่มี ห้ามเขียนทับคอลัมน์เหล่านั้นด้วยค่าว่าง
   const privateIdsRef = useRef<Set<string>>(new Set());
+  const hasLoadedRef = useRef(false);
+  // รายการพนักงานล่าสุดสำหรับฟังก์ชันบันทึก/ลบ (กันค่าค้างจาก closure โดยไม่ต้องสร้างฟังก์ชันใหม่ทุกครั้งที่รายการเปลี่ยน)
+  const employeesRef = useRef<Employee[]>([]);
+  employeesRef.current = employees;
 
   const fetchEmployees = useCallback(async () => {
     // กันการเรียกซ้อน: ถ้ากำลังดึงอยู่แล้ว ไม่ยิงซ้ำ (เลี่ยงโหลด photo_url ซ้ำ)
@@ -286,22 +290,28 @@ export const EmployeeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
     inFlightRef.current = true;
     try {
-      setLoading(true);
-      // Fetch employees first (essential), then related data in parallel
-      // Select specific columns excluding photo_url (base64 data is huge and slows down loading)
+      // แสดงสถานะกำลังโหลดเฉพาะครั้งแรก — รอบหลัง (realtime / หลังบันทึก) โหลดเงียบ ๆ ไม่ให้หน้ากะพริบ
+      if (!hasLoadedRef.current) setLoading(true);
+      // ยิงทุกคำขอพร้อมกันตั้งแต่ต้น (เดิมรอรอบแรกจบก่อนถึงยิงรอบสอง → เสียเวลาเพิ่มอีกหนึ่งรอบเครือข่าย)
+      // รายการหลักแสดงทันทีที่ employees + employee_private มาถึง ส่วนประวัติ/รูปมาเติมตามหลัง
+      // PostgREST ไม่ throw แต่ network ล้มเหลวอาจ throw → กลืนเป็น {data:null,error} กัน unhandled rejection
+      const settle = <T,>(p: PromiseLike<T>) =>
+        Promise.resolve(p).catch((e) => ({ data: null, error: e } as unknown as T));
       // withRetry: a transient 504 "upstream request timeout" comes back as
       // `error`; retry with backoff instead of leaving the app with no employees.
       // อ่านเฉพาะคอลัมน์ "ไดเรกทอรี" จากตาราง employees; ข้อมูลอ่อนไหว (เลขบัตร เงินเดือน ครอบครัว ฯลฯ)
       // อ่านผ่าน view employee_private ซึ่งส่งมาเฉพาะแถวที่ผู้ใช้มีสิทธิ์เห็น
-      const [empRes, privRows] = await Promise.all([
-        withRetry(() =>
-          supabase.from("employees").select(EMPLOYEE_PUBLIC_COLUMNS).order("created_at")
-        ),
-        fetchEmployeePrivateRows().catch((e) => {
-          console.error("Failed to fetch employee_private:", e);
-          return [] as Awaited<ReturnType<typeof fetchEmployeePrivateRows>>;
-        }),
-      ]);
+      const empP = settle(withRetry(() => supabase.from("employees").select(EMPLOYEE_PUBLIC_COLUMNS).order("created_at")));
+      const privP = fetchEmployeePrivateRows().catch((e) => {
+        console.error("Failed to fetch employee_private:", e);
+        return [] as Awaited<ReturnType<typeof fetchEmployeePrivateRows>>;
+      });
+      const eduP = settle(withRetry(() => supabase.from("employee_education").select("*")));
+      const whP = settle(withRetry(() => supabase.from("employee_work_history").select("*")));
+      const piP = settle(withRetry(() => supabase.from("employee_custom_payroll_items").select("*")));
+      const photoP = settle(withRetry(() => supabase.from("employees").select("id,photo_url")));
+
+      const [empRes, privRows] = await Promise.all([empP, privP]);
       if (empRes.error) throw empRes.error;
 
       // Quick initial render with basic employee data (no education/work/payroll)
@@ -311,15 +321,11 @@ export const EmployeeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         dbToEmployee(row, [], [], [])
       );
       setEmployees(quickMapped);
+      hasLoadedRef.current = true;
       setLoading(false);
 
-      // Then fetch related data + photo_url in background
-      const [eduRes, whRes, piRes, photoRes] = await Promise.all([
-        withRetry(() => supabase.from("employee_education").select("*")),
-        withRetry(() => supabase.from("employee_work_history").select("*")),
-        withRetry(() => supabase.from("employee_custom_payroll_items").select("*")),
-        withRetry(() => supabase.from("employees").select("id,photo_url")),
-      ]);
+      // Then wait for related data + photo_url (already in flight)
+      const [eduRes, whRes, piRes, photoRes] = await Promise.all([eduP, whP, piP, photoP]);
 
       const eduData = eduRes.data || [];
       const whData = whRes.data || [];
@@ -362,6 +368,7 @@ export const EmployeeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   // token refresh / สลับแท็บ แต่ถ้าเป็น user เดิมก็ไม่ต้องดึงข้อมูลพนักงานใหม่
   const userId = session?.user?.id ?? null;
   useEffect(() => {
+    if (!userId) hasLoadedRef.current = false;
     if (userId) {
       // Defer initial fetch so it doesn't block the first render
       const timer = setTimeout(() => fetchEmployees(), 50);
@@ -369,14 +376,17 @@ export const EmployeeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
   }, [userId, fetchEmployees]);
 
-  // Realtime: refetch when employees or related tables change (any device)
+  // ใช้ตัวหน่วงเดียวกันทั้ง realtime และการรีเฟรชหลังบันทึก/ลบ/เพิ่ม — เหตุการณ์ที่มาพร้อมกันรวมเป็นการโหลดครั้งเดียว
   const debounceRef = useRef<ReturnType<typeof setTimeout>>();
+  const scheduleFetch = useCallback((delayMs = 250) => {
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    debounceRef.current = setTimeout(() => { void fetchEmployees(); }, delayMs);
+  }, [fetchEmployees]);
+
+  // Realtime: refetch when employees or related tables change (any device)
   useEffect(() => {
     if (!userId) return;
-    const debounced = () => {
-      if (debounceRef.current) clearTimeout(debounceRef.current);
-      debounceRef.current = setTimeout(() => fetchEmployees(), 250);
-    };
+    const debounced = () => scheduleFetch();
     // ใช้ channel กลางร่วมกัน (realtimeBus) + ติดตามเฉพาะตาราง employees ตารางเดียว
     // (ตารางย่อยเปลี่ยนพร้อม employees อยู่แล้ว จึง trigger ผ่าน employees เอง)
     const unsub = onTable("employees_ping", debounced);
@@ -384,7 +394,7 @@ export const EmployeeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       if (debounceRef.current) clearTimeout(debounceRef.current);
       unsub();
     };
-  }, [userId, fetchEmployees]);
+  }, [userId, scheduleFetch]);
 
   const addEmployee = useCallback(async (emp: Omit<Employee, "id">) => {
     // ตรวจซ้ำก่อนเพิ่ม: ชื่อผู้ใช้/อีเมลเข้าสู่ระบบซ้ำจะทำให้สร้างบัญชีไม่ได้ ทั้งที่ข้อมูลพนักงานถูกบันทึกไปแล้ว
@@ -421,33 +431,24 @@ export const EmployeeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       }
     }
     logInfo("employee", `เพิ่มพนักงาน: ${emp.firstName} ${emp.lastName}`, { employeeId: empId, name: `${emp.firstName} ${emp.lastName}`, dept: emp.dept, role: emp.role });
-    // Insert education
-    if (emp.education?.length) {
-      await supabase.from("employee_education").insert(
-        emp.education.map((e, i) => ({
-          employee_id: empId, level: e.level, institution: e.institution,
-          major: e.major, year: e.year, sort_order: i,
-        }))
-      );
-    }
-    // Insert work history
-    if (emp.workHistory?.length) {
-      await supabase.from("employee_work_history").insert(
-        emp.workHistory.map((w, i) => ({
-          employee_id: empId, company: w.company, position: w.position,
-          start_date: w.startDate, end_date: w.endDate, reason: w.reason, sort_order: i,
-        }))
-      );
-    }
-    // Insert custom payroll items
-    if (emp.customPayrollItems?.length) {
-      await supabase.from("employee_custom_payroll_items").insert(
-        emp.customPayrollItems.map((p) => ({
-          employee_id: empId, name: p.name, type: p.type,
-          amount: p.amount, enabled: p.enabled,
-        }))
-      );
-    }
+    // ตารางลูก 3 ตารางไม่ขึ้นต่อกัน → เขียนพร้อมกัน (เดิมรอทีละตาราง)
+    const eduRows = (emp.education || []).map((e, i) => ({
+      employee_id: empId, level: e.level, institution: e.institution,
+      major: e.major, year: e.year, sort_order: i,
+    }));
+    const whRows = (emp.workHistory || []).map((w, i) => ({
+      employee_id: empId, company: w.company, position: w.position,
+      start_date: w.startDate, end_date: w.endDate, reason: w.reason, sort_order: i,
+    }));
+    const piRows = (emp.customPayrollItems || []).map((p) => ({
+      employee_id: empId, name: p.name, type: p.type,
+      amount: p.amount, enabled: p.enabled,
+    }));
+    await Promise.all([
+      eduRows.length ? supabase.from("employee_education").insert(eduRows) : null,
+      whRows.length ? supabase.from("employee_work_history").insert(whRows) : null,
+      piRows.length ? supabase.from("employee_custom_payroll_items").insert(piRows) : null,
+    ]);
 
     // Create auth account for the new employee
     // ต้องสำเร็จจริง: ถ้าสร้างบัญชีไม่ได้ให้ย้อนกลับแถวพนักงานที่เพิ่งเพิ่ม แล้วแจ้งสาเหตุ
@@ -487,15 +488,24 @@ export const EmployeeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       }
     }
 
-    await fetchEmployees();
-  }, [fetchEmployees]);
+    // แสดงพนักงานใหม่ในรายการทันที (ไม่ต้องรอโหลดทั้งตารางใหม่) แล้วค่อยซิงก์จริงเป็นเบื้องหลัง
+    const localRow = dbToEmployee(
+      { ...dbData, id: empId, photo_url: newPhotoData ?? dbData.photo_url ?? null },
+      eduRows, whRows, piRows,
+    );
+    setEmployees((prev) => (prev.some((e) => e.id === empId) ? prev : [...prev, localRow]));
+    scheduleFetch(400);
+  }, [fetchEmployees, scheduleFetch]);
 
   const updateEmployee = useCallback(async (id: string, data: Partial<Employee>) => {
     // The login email lives in Supabase Auth, not in this table. If the email is
     // changing for an employee who already has a login, sync Auth FIRST via the
     // service-role edge function; if that fails, abort the whole save so the
     // profile email and the credential can never drift apart.
-    if (data.email !== undefined) {
+    const prevEmp = employeesRef.current.find((e) => e.id === id);
+    const emailUnchanged =
+      data.email !== undefined && !!prevEmp && prevEmp.email.replace(/\s+/g, "").trim().toLowerCase() === data.email.replace(/\s+/g, "").trim().toLowerCase();
+    if (data.email !== undefined && !emailUnchanged) {
       const newEmail = data.email.replace(/\s+/g, "").trim().toLowerCase();
       const { data: current } = await supabase
         .from("employees")
@@ -557,67 +567,87 @@ export const EmployeeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     if (!updated || updated.length === 0) {
       throw new Error("ไม่มีสิทธิ์แก้ไขข้อมูลพนักงานคนนี้");
     }
-    logInfo("employee", `แก้ไขข้อมูลพนักงาน: ${employees.find((e) => e.id === id)?.firstName || ""} ${employees.find((e) => e.id === id)?.lastName || ""}`.trim(), { employeeId: id, fields: Object.keys(data) });
+    logInfo("employee", `แก้ไขข้อมูลพนักงาน: ${prevEmp?.firstName || ""} ${prevEmp?.lastName || ""}`.trim(), { employeeId: id, fields: Object.keys(data) });
 
-    // Sync role to user_roles if role changed
-    if (data.role !== undefined) {
-      try {
-        const { data: syncData, error: syncError } = await supabase.functions.invoke("sync-employee-role", {
-          body: { action: "sync_role", employeeId: id, newRole: data.role },
-        });
-        if (syncError || syncData?.error) {
-          toast.warning("บันทึกข้อมูลแล้ว แต่ซิงก์สิทธิ์ไม่สำเร็จ: " + (syncData?.error || syncError?.message));
-        } else if (syncData?.message === "No linked auth account") {
-          toast.warning("บันทึกข้อมูลแล้ว แต่พนักงานยังไม่มีบัญชีเข้าใช้งาน สิทธิ์จะมีผลเมื่อสร้างบัญชีแล้ว");
+    // งานที่ไม่ขึ้นต่อกัน (ซิงก์สิทธิ์ + เขียนตารางลูก 3 ตาราง) ทำพร้อมกัน — เดิมรอทีละอย่างต่อกัน
+    const tasks: Promise<unknown>[] = [];
+
+    // Sync role to user_roles เฉพาะเมื่อสิทธิ์เปลี่ยนจริง (ฟอร์มส่ง role มาทุกครั้งที่บันทึก — เดิมเรียก edge function ทุกครั้งเสียไป ~1 วินาที)
+    if (data.role !== undefined && (!prevEmp || prevEmp.role !== data.role)) {
+      tasks.push((async () => {
+        try {
+          const { data: syncData, error: syncError } = await supabase.functions.invoke("sync-employee-role", {
+            body: { action: "sync_role", employeeId: id, newRole: data.role },
+          });
+          if (syncError || syncData?.error) {
+            toast.warning("บันทึกข้อมูลแล้ว แต่ซิงก์สิทธิ์ไม่สำเร็จ: " + (syncData?.error || syncError?.message));
+          } else if (syncData?.message === "No linked auth account") {
+            toast.warning("บันทึกข้อมูลแล้ว แต่พนักงานยังไม่มีบัญชีเข้าใช้งาน สิทธิ์จะมีผลเมื่อสร้างบัญชีแล้ว");
+          }
+        } catch (syncErr: any) {
+          console.error("Role sync failed:", syncErr);
+          toast.warning("บันทึกข้อมูลแล้ว แต่ซิงก์สิทธิ์ไม่สำเร็จ");
         }
-      } catch (syncErr: any) {
-        console.error("Role sync failed:", syncErr);
-        toast.warning("บันทึกข้อมูลแล้ว แต่ซิงก์สิทธิ์ไม่สำเร็จ");
-      }
+      })());
     }
 
+    // เขียนตารางลูกเฉพาะเมื่อมีการเปลี่ยนแปลงจริง (ฟอร์มส่งมาทุกครั้ง → เดิมลบแล้วใส่ใหม่ทุกครั้งแม้ไม่ได้แก้)
+    const sameList = (a: unknown[] | undefined, b: unknown[] | undefined, keys: string[]) => {
+      const norm = (l: unknown[] | undefined) => JSON.stringify((l || []).map((x: any) => keys.map((k) => x?.[k] ?? "")));
+      return norm(a) === norm(b);
+    };
     // Re-sync education if provided
-    if (data.education !== undefined) {
-      await supabase.from("employee_education").delete().eq("employee_id", id);
-      if (data.education.length) {
-        await supabase.from("employee_education").insert(
-          data.education.map((e, i) => ({
-            employee_id: id, level: e.level, institution: e.institution,
-            major: e.major, year: e.year, sort_order: i,
-          }))
-        );
-      }
+    if (data.education !== undefined && !(prevEmp && sameList(data.education, prevEmp.education, ["level", "institution", "major", "year"]))) {
+      const rows = data.education.map((e, i) => ({
+        employee_id: id, level: e.level, institution: e.institution,
+        major: e.major, year: e.year, sort_order: i,
+      }));
+      tasks.push((async () => {
+        await supabase.from("employee_education").delete().eq("employee_id", id);
+        if (rows.length) await supabase.from("employee_education").insert(rows);
+      })());
     }
     // Re-sync work history if provided
-    if (data.workHistory !== undefined) {
-      await supabase.from("employee_work_history").delete().eq("employee_id", id);
-      if (data.workHistory.length) {
-        await supabase.from("employee_work_history").insert(
-          data.workHistory.map((w, i) => ({
-            employee_id: id, company: w.company, position: w.position,
-            start_date: w.startDate, end_date: w.endDate, reason: w.reason, sort_order: i,
-          }))
-        );
-      }
+    if (data.workHistory !== undefined && !(prevEmp && sameList(data.workHistory, prevEmp.workHistory, ["company", "position", "startDate", "endDate", "reason"]))) {
+      const rows = data.workHistory.map((w, i) => ({
+        employee_id: id, company: w.company, position: w.position,
+        start_date: w.startDate, end_date: w.endDate, reason: w.reason, sort_order: i,
+      }));
+      tasks.push((async () => {
+        await supabase.from("employee_work_history").delete().eq("employee_id", id);
+        if (rows.length) await supabase.from("employee_work_history").insert(rows);
+      })());
     }
     // Re-sync payroll items if provided
-    if (data.customPayrollItems !== undefined) {
-      await supabase.from("employee_custom_payroll_items").delete().eq("employee_id", id);
-      if (data.customPayrollItems.length) {
-        await supabase.from("employee_custom_payroll_items").insert(
-          data.customPayrollItems.map((p) => ({
-            employee_id: id, name: p.name, type: p.type,
-            amount: p.amount, enabled: p.enabled,
-          }))
-        );
-      }
+    if (data.customPayrollItems !== undefined && !(prevEmp && sameList(data.customPayrollItems, prevEmp.customPayrollItems, ["name", "type", "amount", "enabled"]))) {
+      const rows = data.customPayrollItems.map((p) => ({
+        employee_id: id, name: p.name, type: p.type,
+        amount: p.amount, enabled: p.enabled,
+      }));
+      tasks.push((async () => {
+        await supabase.from("employee_custom_payroll_items").delete().eq("employee_id", id);
+        if (rows.length) await supabase.from("employee_custom_payroll_items").insert(rows);
+      })());
     }
-    await fetchEmployees();
-  }, [fetchEmployees]);
+    await Promise.all(tasks);
+
+    // อัปเดตรายการในหน้าจอทันทีด้วยค่าที่เพิ่งบันทึก แล้วค่อยซิงก์จริงเป็นเบื้องหลัง (ไม่ให้ผู้ใช้รอโหลดทั้งตารางใหม่)
+    // คอลัมน์อ่อนไหวที่ผู้ใช้คนนี้ไม่มีสิทธิ์เห็น ไม่ได้ถูกบันทึก → ไม่เอามาทับในหน้าจอด้วย
+    const canSeePrivate = privateIdsRef.current.has(id);
+    const patch: Partial<Employee> = {};
+    for (const [k, v] of Object.entries(data) as [keyof Employee, unknown][]) {
+      const cols = Object.keys(employeeToDb({ [k]: v } as Partial<Employee>)).filter((c) => c !== "updated_at");
+      if (!canSeePrivate && cols.some((c) => (EMPLOYEE_PRIVATE_COLUMNS as readonly string[]).includes(c))) continue;
+      if (k === "initialPassword" && v === "") continue;
+      (patch as any)[k] = k === "photoUrl" && v === "" ? undefined : v;
+    }
+    setEmployees((prev) => prev.map((e) => (e.id === id ? { ...e, ...patch } : e)));
+    scheduleFetch(400);
+  }, [scheduleFetch]);
 
   const deleteEmployee = useCallback(async (id: string) => {
     // Protect the primary admin account from deletion regardless of role
-    const target = employees.find((e) => e.id === id);
+    const target = employeesRef.current.find((e) => e.id === id);
     if (target?.isProtected) {
       throw new Error("ไม่สามารถลบบัญชีที่ถูกป้องกันไว้ได้");
     }
@@ -634,8 +664,10 @@ export const EmployeeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const { error } = await supabase.from("employees").delete().eq("id", id);
     if (error) { console.error("Delete employee error:", error); throw error; }
     logInfo("employee", `ลบพนักงาน: ${target ? `${target.firstName} ${target.lastName}` : id}`, { employeeId: id, name: target ? `${target.firstName} ${target.lastName}` : undefined });
-    await fetchEmployees();
-  }, [fetchEmployees, employees]);
+    // เอาออกจากรายการทันที (ไม่รอโหลดทั้งตารางใหม่ — เดิมรอหลายรอบจึงเห็นชื่อค้างอยู่เป็นสิบวินาที) แล้วซิงก์จริงเป็นเบื้องหลัง
+    setEmployees((prev) => prev.filter((e) => e.id !== id));
+    scheduleFetch(400);
+  }, [scheduleFetch]);
 
   const getEmployeeById = useCallback(
     (id: string) => employees.find((e) => e.id === id),

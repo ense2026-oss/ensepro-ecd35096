@@ -43,6 +43,11 @@ export async function removeEmployeePhoto(path?: string | null): Promise<void> {
  * Batch-resolve Storage paths → signed URLs for display. One request for all
  * paths. Returns a map keyed by the original path.
  */
+// Cache signed URLs for half of their lifetime so refetches (after every save /
+// realtime ping) reuse the same URL — no extra sign request and the browser can
+// serve the image from its own cache instead of downloading it again.
+const signedUrlCache = new Map<string, { url: string; exp: number }>();
+
 export async function resolveEmployeePhotoUrls(
   paths: string[],
   expiresIn = 86400,
@@ -50,9 +55,21 @@ export async function resolveEmployeePhotoUrls(
   const map = new Map<string, string>();
   const unique = [...new Set(paths.filter(isStoragePath))];
   if (unique.length === 0) return map;
-  const { data } = await supabase.storage.from(EMPLOYEE_PHOTOS_BUCKET).createSignedUrls(unique, expiresIn);
+  const now = Date.now();
+  const missing: string[] = [];
+  for (const p of unique) {
+    const hit = signedUrlCache.get(p);
+    if (hit && hit.exp > now) map.set(p, hit.url);
+    else missing.push(p);
+  }
+  if (missing.length === 0) return map;
+  const { data } = await supabase.storage.from(EMPLOYEE_PHOTOS_BUCKET).createSignedUrls(missing, expiresIn);
+  const exp = now + (expiresIn * 1000) / 2;
   (data || []).forEach((r: { path?: string | null; signedUrl?: string | null }) => {
-    if (r.path && r.signedUrl) map.set(r.path, r.signedUrl);
+    if (r.path && r.signedUrl) {
+      map.set(r.path, r.signedUrl);
+      signedUrlCache.set(r.path, { url: r.signedUrl, exp });
+    }
   });
   return map;
 }
