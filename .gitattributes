@@ -2,3 +2,4 @@
 scripts/migrate/*.sh text eol=lf
 scripts/migrate/*.sql text eol=lf
 scripts/migrate/*.ps1 text eol=crlf
+scripts/backup/*.ps1 text eol=crlf
