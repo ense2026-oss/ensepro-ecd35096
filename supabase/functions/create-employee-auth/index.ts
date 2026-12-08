@@ -87,6 +87,9 @@ Deno.serve(async (req) => {
       password,
       email_confirm: true,
       user_metadata: { full_name: fullName || email, role: roleName },
+      // trigger handle_new_user อ่าน role จาก app_metadata เท่านั้น (ผู้สมัครเองแก้ไม่ได้)
+      // user_metadata.role ข้างบนคงไว้ชั่วคราวเพื่อความเข้ากันได้กับ trigger เวอร์ชันเก่าจนกว่าจะรัน migration
+      app_metadata: { role: roleName },
     });
 
     if (authError) {

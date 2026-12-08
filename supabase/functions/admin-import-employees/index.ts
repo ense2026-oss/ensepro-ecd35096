@@ -184,6 +184,8 @@ Deno.serve(async (req) => {
         } else {
           const { data: created, error: cErr } = await admin.auth.admin.createUser({
             email, password, email_confirm: true, user_metadata: { full_name: fullName, role: "employee" },
+            // trigger handle_new_user อ่าน role จาก app_metadata เท่านั้น
+            app_metadata: { role: "employee" },
           });
           if (cErr || !created?.user) throw new Error(cErr?.message || "createUser failed");
           userId = created.user.id;
