@@ -10,6 +10,7 @@ import { formatCurrency } from "@/utils/taxCalculation";
 import { createDownloadProgressToast } from "@/utils/downloadToast";
 import type { PayslipRow } from "@/hooks/usePayrollPeriod";
 import { toast } from "sonner";
+import { fetchEmployeePrivateRows } from "@/lib/employeePrivate";
 
 const THAI_MONTHS = ["มกราคม","กุมภาพันธ์","มีนาคม","เมษายน","พฤษภาคม","มิถุนายน","กรกฎาคม","สิงหาคม","กันยายน","ตุลาคม","พฤศจิกายน","ธันวาคม"];
 
@@ -36,11 +37,16 @@ const MyPayslips = () => {
     async () => {
       const meRes = await supabase
         .from("employees")
-        .select("id, prefix, first_name, last_name, position, dept, national_id")
+        .select("id, prefix, first_name, last_name, position, dept")
         .eq("user_id", user!.id)
         .maybeSingle();
       if (meRes.error) throw new Error(meRes.error.message || "โหลดสลิปไม่สำเร็จ");
       const meRow = ((meRes.data as any) || null) as EmployeeInfo | null;
+      if (meRow?.id) {
+        // เลขบัตรประชาชนอยู่ใน view employee_private (กรองตามสิทธิ์ — ของตัวเองเห็นเสมอ)
+        const priv = await fetchEmployeePrivateRows(["national_id"]).catch(() => []);
+        meRow.national_id = (priv.find((p) => p.id === meRow.id)?.national_id as string) || "";
+      }
       if (!meRow?.id) return { me: meRow, rows: [] as PayslipWithPeriod[] };
 
       const res = await supabase

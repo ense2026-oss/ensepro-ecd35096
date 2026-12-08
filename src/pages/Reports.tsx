@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 import { usePageQuery, unwrapAll } from "@/hooks/usePageQuery";
+import { fetchEmployeePrivateRows, mergePrivate } from "@/lib/employeePrivate";
 import { fetchAllRows } from "@/lib/fetchAll";
 import StatCarousel from "@/components/ui/stat-carousel";
 import { useEmployees } from "@/contexts/EmployeeContext";
@@ -783,8 +784,18 @@ const Reports = () => {
         // Fetch active employees with salary
         supabase
           .from("employees")
-          .select("id, first_name, last_name, salary, tax_deductions, pvd_rate, children, children_after_2018, status, role")
-          .eq("status", "active"),
+          .select("id, first_name, last_name, status, role")
+          .eq("status", "active")
+          // เงินเดือน/ภาษี/กองทุนอยู่ใน view employee_private (กรองตามสิทธิ์) — ดึงแยกแล้วรวมตาม id
+          .then(async (res: any) => {
+            if (res.error) return res;
+            try {
+              const priv = await fetchEmployeePrivateRows(["salary", "tax_deductions", "pvd_rate", "children", "children_after_2018"]);
+              return { ...res, data: mergePrivate(res.data || [], priv) };
+            } catch (e: any) {
+              return { data: null, error: { message: e?.message || "โหลดข้อมูลเงินเดือนไม่สำเร็จ" } };
+            }
+          }),
         // Fetch approved OT for the year
         supabase
           .from("overtime_requests")

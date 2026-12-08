@@ -5,6 +5,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import { withRetry } from "@/lib/retry";
 import { isStoragePath, uploadEmployeePhoto, removeEmployeePhoto, resolveEmployeePhotoUrls } from "@/lib/employeePhoto";
 import { onTable } from "@/lib/realtimeBus";
+import { EMPLOYEE_PUBLIC_COLUMNS, EMPLOYEE_PRIVATE_COLUMNS, fetchEmployeePrivateRows, mergePrivate } from "@/lib/employeePrivate";
 import { toast } from "sonner";
 import { logInfo } from "@/lib/systemLog";
 
@@ -273,6 +274,8 @@ export const EmployeeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   // ถ้าไม่กัน จะ fetchEmployees ซ้ำ ๆ และโหลด photo_url (~1.4MB) ซ้ำจนเน็ตตัน
   const inFlightRef = useRef(false);
   const rerunRef = useRef(false);
+  // id พนักงานที่ผู้ใช้ปัจจุบัน "มีสิทธิ์เห็น" ข้อมูลอ่อนไหว — ถ้าไม่มี ห้ามเขียนทับคอลัมน์เหล่านั้นด้วยค่าว่าง
+  const privateIdsRef = useRef<Set<string>>(new Set());
 
   const fetchEmployees = useCallback(async () => {
     // กันการเรียกซ้อน: ถ้ากำลังดึงอยู่แล้ว ไม่ยิงซ้ำ (เลี่ยงโหลด photo_url ซ้ำ)
@@ -288,15 +291,23 @@ export const EmployeeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       // Select specific columns excluding photo_url (base64 data is huge and slows down loading)
       // withRetry: a transient 504 "upstream request timeout" comes back as
       // `error`; retry with backoff instead of leaving the app with no employees.
-      const empRes = await withRetry(() =>
-        supabase.from("employees").select(
-          "id,avatar,avatar_color,avatar_text_color,prefix,first_name,last_name,nickname,birth_date,gender,national_id,nationality,religion,blood_group,id_issue_date,id_expire_date,phone,email,address,dept,position,employee_type,start_date,trial_end_date,contract_end_date,shift,face_scan_id,salary,bank_account,driver_license,is_protected,position_id,status,home_address,marital_status,spouse_name,spouse_phone,father_name,father_phone,mother_name,mother_phone,emergency_name,emergency_relation,emergency_phone,username,role,initial_password,children,children_after_2018,sons,daughters,pvd_rate,tax_deductions,user_id,created_at,updated_at"
-        ).order("created_at")
-      );
+      // อ่านเฉพาะคอลัมน์ "ไดเรกทอรี" จากตาราง employees; ข้อมูลอ่อนไหว (เลขบัตร เงินเดือน ครอบครัว ฯลฯ)
+      // อ่านผ่าน view employee_private ซึ่งส่งมาเฉพาะแถวที่ผู้ใช้มีสิทธิ์เห็น
+      const [empRes, privRows] = await Promise.all([
+        withRetry(() =>
+          supabase.from("employees").select(EMPLOYEE_PUBLIC_COLUMNS).order("created_at")
+        ),
+        fetchEmployeePrivateRows().catch((e) => {
+          console.error("Failed to fetch employee_private:", e);
+          return [] as Awaited<ReturnType<typeof fetchEmployeePrivateRows>>;
+        }),
+      ]);
       if (empRes.error) throw empRes.error;
 
       // Quick initial render with basic employee data (no education/work/payroll)
-      const quickMapped = (empRes.data || []).map((row: any) =>
+      const mergedRows = mergePrivate((empRes.data || []) as any[], privRows);
+      privateIdsRef.current = new Set(privRows.map((p) => p.id));
+      const quickMapped = mergedRows.map((row: any) =>
         dbToEmployee(row, [], [], [])
       );
       setEmployees(quickMapped);
@@ -325,7 +336,7 @@ export const EmployeeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         photoMap.set(r.id, !v ? null : isStoragePath(v) ? signedMap.get(v) ?? null : v);
       }
 
-      const enrichedRows = (empRes.data || []).map((row: any) => ({
+      const enrichedRows = mergedRows.map((row: any) => ({
         ...row,
         photo_url: photoMap.get(row.id) ?? null,
       }));
@@ -368,7 +379,7 @@ export const EmployeeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     };
     // ใช้ channel กลางร่วมกัน (realtimeBus) + ติดตามเฉพาะตาราง employees ตารางเดียว
     // (ตารางย่อยเปลี่ยนพร้อม employees อยู่แล้ว จึง trigger ผ่าน employees เอง)
-    const unsub = onTable("employees", debounced);
+    const unsub = onTable("employees_ping", debounced);
     return () => {
       if (debounceRef.current) clearTimeout(debounceRef.current);
       unsub();
@@ -393,7 +404,7 @@ export const EmployeeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const newPhotoData =
       typeof dbData.photo_url === "string" && dbData.photo_url.startsWith("data:") ? dbData.photo_url : null;
     if (newPhotoData) delete dbData.photo_url;
-    const { data, error } = await supabase.from("employees").insert(dbData).select().single();
+    const { data, error } = await supabase.from("employees").insert(dbData).select("id").single();
     if (error) { console.error("Add employee error:", error); throw error; }
 
     const empId = data.id;
@@ -508,6 +519,12 @@ export const EmployeeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
 
     const dbData = employeeToDb(data);
+    // ผู้ใช้ที่ไม่มีสิทธิ์เห็นข้อมูลอ่อนไหวของคนนี้ (ฟอร์มจึงได้ค่าว่าง) ต้องไม่เขียนทับคอลัมน์เหล่านั้น
+    if (!privateIdsRef.current.has(id)) {
+      for (const c of EMPLOYEE_PRIVATE_COLUMNS) delete dbData[c];
+    }
+    // initial_password ถูกซ่อนจากผู้ที่ไม่ใช่ admin/hr (ค่าว่าง) — อย่าส่ง "" ไปทับของจริง
+    if (dbData.initial_password === "") delete dbData.initial_password;
     // จัดการรูปโปรไฟล์:
     //  - base64 (รูปใหม่/รูปเก่าที่ยังไม่ย้าย) → อัปโหลดขึ้น Storage เก็บเป็น path + ลบไฟล์เดิม
     //  - "" (ลบรูป) → เคลียร์ค่า + ลบไฟล์เดิม
