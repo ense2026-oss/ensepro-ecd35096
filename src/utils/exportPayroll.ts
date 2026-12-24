@@ -248,22 +248,52 @@ export async function exportPnd1Pdf(employees: Employee[], month: string, year: 
   doc.save(`PND1_${month}_${year}.pdf`);
 }
 
+/**
+ * รายการในจดหมายสลิป — แยกตามรายการจริงของแต่ละคน (ตรงกับหน้าต่างรายละเอียดสลิป)
+ * เงินเดือน/ค่าล่วงเวลา/ภาษี/ประกันสังคม แสดงเสมอ ส่วนเบี้ยขยันและรายการเพิ่มเติมแสดงเฉพาะที่มียอด
+ */
+function buildLetterItems(a: {
+  salary: number;
+  otPay: number;
+  diligence: number;
+  tax: number;
+  ssf: number;
+  customItems: Array<{ name: string; type: "income" | "deduction"; amount: number }>;
+}): { incomes: PayslipLetterItem[]; deductions: PayslipLetterItem[] } {
+  const custom = (type: "income" | "deduction") =>
+    a.customItems
+      .filter((i) => i.type === type && Number(i.amount) !== 0)
+      .map((i) => ({ label: i.name, amount: Number(i.amount) }));
+
+  const incomes: PayslipLetterItem[] = [
+    { label: "อัตราเงินเดือน", amount: a.salary },
+    { label: "ค่าล่วงเวลา", amount: a.otPay },
+  ];
+  if (a.diligence !== 0) incomes.push({ label: "เบี้ยขยัน", amount: a.diligence });
+  incomes.push(...custom("income"));
+
+  const deductions: PayslipLetterItem[] = [
+    { label: "ภาษีเงินได้หัก ณ ที่จ่าย", amount: a.tax },
+    { label: "เงินประกันสังคม (5%)", amount: a.ssf },
+    ...custom("deduction"),
+  ];
+  return { incomes, deductions };
+}
+
 export async function exportPayslipPdf(emp: Employee, month?: string, year?: string | number, onProgress?: (pct: number) => void) {
   onProgress?.(5);
   const p = calcPayrollForExport(emp);
   const doc = await createPdf();
   onProgress?.(40);
 
-  const incomes: PayslipLetterItem[] = [
-    { label: "อัตราเงินเดือน", amount: p.salary },
-    { label: "ค่าล่วงเวลา", amount: p.otPay },
-    { label: "ค่าตอบแทนวิชาชีพ", amount: p.diligence + p.customIncome },
-  ];
-  const deductions: PayslipLetterItem[] = [
-    { label: "ภาษีเงินได้หัก ณ ที่จ่าย", amount: p.monthlyTax },
-    { label: "เงินประกันสังคม (5%)", amount: p.ssf },
-  ];
-  p.customItems.filter((i) => i.type === "deduction").forEach((i) => deductions.push({ label: i.name, amount: i.amount }));
+  const { incomes, deductions } = buildLetterItems({
+    salary: p.salary,
+    otPay: p.otPay,
+    diligence: p.diligence,
+    tax: p.monthlyTax,
+    ssf: p.ssf,
+    customItems: p.customItems,
+  });
 
   await renderPayslipLetter(doc, {
     employeeName: `${emp.prefix}${emp.firstName} ${emp.lastName}`,
@@ -309,17 +339,14 @@ async function buildPayslipDocFromSnapshot(
   const doc = await createPdf();
   onProgress?.(40);
 
-  const customIncome = (snap.custom_items || []).filter((i) => i.type === "income").reduce((s, i) => s + Number(i.amount), 0);
-  const incomes: PayslipLetterItem[] = [
-    { label: "อัตราเงินเดือน", amount: Number(snap.base_salary) },
-    { label: "ค่าล่วงเวลา", amount: Number(snap.ot_pay) },
-    { label: "ค่าตอบแทนวิชาชีพ", amount: Number(snap.diligence) + customIncome },
-  ];
-  const deductions: PayslipLetterItem[] = [
-    { label: "ภาษีเงินได้หัก ณ ที่จ่าย", amount: Number(snap.tax) },
-    { label: "เงินประกันสังคม (5%)", amount: Number(snap.ssf) },
-  ];
-  (snap.custom_items || []).filter((i) => i.type === "deduction").forEach((i) => deductions.push({ label: i.name, amount: Number(i.amount) }));
+  const { incomes, deductions } = buildLetterItems({
+    salary: Number(snap.base_salary),
+    otPay: Number(snap.ot_pay),
+    diligence: Number(snap.diligence),
+    tax: Number(snap.tax),
+    ssf: Number(snap.ssf),
+    customItems: snap.custom_items || [],
+  });
 
   await renderPayslipLetter(doc, {
     employeeName: `${emp.prefix}${emp.firstName} ${emp.lastName}`,
