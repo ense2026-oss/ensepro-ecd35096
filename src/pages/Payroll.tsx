@@ -458,7 +458,12 @@ const Payroll = () => {
   const [attendanceMap, setAttendanceMap] = useState<Record<string, AttendanceStats>>({});
   const [overrideMap, setOverrideMap] = useState<Record<string, PayrollOverride>>({});
 
-  const activeEmployees = useMemo(() => employees.filter((e) => e.status === "active"), [employees]);
+  // ไม่รวม "ผู้ดูแลระบบ" (role admin) — จัดการอยู่ที่ ตั้งค่า → ผู้ดูแลระบบ ไม่อยู่ในรอบเงินเดือน (เหมือนหน้าพนักงาน)
+  const payrollEmployees = useMemo(
+    () => employees.filter((e) => (e.role || "").toLowerCase() !== "admin"),
+    [employees],
+  );
+  const activeEmployees = useMemo(() => payrollEmployees.filter((e) => e.status === "active"), [payrollEmployees]);
 
   // Period & snapshot are loaded first (fast: 1 period row + ~88 payslip rows).
   // Attendance/leave/OT are only needed when there is no snapshot for every
@@ -916,10 +921,10 @@ const Payroll = () => {
               <option key={y} value={y}>{y + 543}</option>
             ))}
           </select>
-          <button onClick={async () => { await primePayrollExportData(selectedYear, selectedMonth); exportAllPayslipsExcel(employees); toast.success("ส่งออกสลิปเงินเดือนทั้งหมด Excel สำเร็จ"); }} aria-label="Export Excel" title="Export Excel" className="flex items-center justify-center gap-2 h-10 w-10 sm:w-auto sm:px-3 sm:py-2 rounded-xl border text-sm font-medium hover:bg-muted transition-colors">
+          <button onClick={async () => { await primePayrollExportData(selectedYear, selectedMonth); exportAllPayslipsExcel(payrollEmployees); toast.success("ส่งออกสลิปเงินเดือนทั้งหมด Excel สำเร็จ"); }} aria-label="Export Excel" title="Export Excel" className="flex items-center justify-center gap-2 h-10 w-10 sm:w-auto sm:px-3 sm:py-2 rounded-xl border text-sm font-medium hover:bg-muted transition-colors">
             <Download className="w-4 h-4" /> <span className="hidden sm:inline">Export Excel</span>
           </button>
-          <button onClick={async () => { await primePayrollExportData(selectedYear, selectedMonth); await exportPnd1Pdf(employees, THAI_MONTHS[selectedMonth - 1], String(thaiYear)); toast.success("ส่งออก ภ.ง.ด.1 PDF สำเร็จ"); }} aria-label="ภ.ง.ด.1 PDF" title="ภ.ง.ด.1 PDF" className="flex items-center justify-center gap-2 h-10 w-10 sm:w-auto sm:px-3 sm:py-2 rounded-xl border text-sm font-medium hover:bg-muted transition-colors">
+          <button onClick={async () => { await primePayrollExportData(selectedYear, selectedMonth); await exportPnd1Pdf(payrollEmployees, THAI_MONTHS[selectedMonth - 1], String(thaiYear)); toast.success("ส่งออก ภ.ง.ด.1 PDF สำเร็จ"); }} aria-label="ภ.ง.ด.1 PDF" title="ภ.ง.ด.1 PDF" className="flex items-center justify-center gap-2 h-10 w-10 sm:w-auto sm:px-3 sm:py-2 rounded-xl border text-sm font-medium hover:bg-muted transition-colors">
             <FileText className="w-4 h-4" /> <span className="hidden sm:inline">ภ.ง.ด.1 PDF</span>
           </button>
         </div>
