@@ -24,7 +24,7 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { usePayrollPeriod, type PayslipRow } from "@/hooks/usePayrollPeriod";
+import { usePayrollPeriod, type PayslipRow, type PayslipTaxBreakdown } from "@/hooks/usePayrollPeriod";
 import { usePageQuery, unwrapAll } from "@/hooks/usePageQuery";
 import { fetchAllRows, fetchAllRowsFast } from "@/lib/fetchAll";
 import { useAuth } from "@/contexts/AuthContext";
@@ -309,12 +309,17 @@ function CustomItemsDialog({
 }
 
 /* ─── Payslip Dialog ─── */
-function PayslipDialog({ open, onClose, emp, payroll, config }: { open: boolean; onClose: () => void; emp: Employee; payroll: ReturnType<typeof calcPayroll>; config: PayrollConfig }) {
+// ตัวเลขที่ส่งให้ dialog = ตัวเลขชุดเดียวกับที่แสดงในแถวของตาราง (payrollData)
+// ถ้ารอบนี้มีสลิปที่บันทึกไว้ (snapshot) จะมี taxBreakdown ติดมาด้วย → ใช้ค่าที่บันทึกไว้แทนการคำนวณใหม่
+type PayslipView = ReturnType<typeof calcPayroll> & { taxBreakdown?: PayslipTaxBreakdown };
+
+function PayslipDialog({ open, onClose, emp, payroll, config }: { open: boolean; onClose: () => void; emp: Employee; payroll: PayslipView; config: PayrollConfig }) {
   const taxConfig = config.taxConfig;
-  const expenseDeduction = calculateExpenseDeduction(payroll.annualIncome);
-  const totalDeductions = calculateTotalDeductions(payroll.deductions);
-  const netIncome = Math.max(0, payroll.annualIncome - expenseDeduction - totalDeductions);
-  const annualTax = calculateProgressiveTax(netIncome);
+  const tb = payroll.taxBreakdown;
+  const expenseDeduction = tb ? Number(tb.expenseDeduction) || 0 : calculateExpenseDeduction(payroll.annualIncome);
+  const totalDeductions = tb ? Number(tb.totalDeductions) || 0 : calculateTotalDeductions(payroll.deductions);
+  const netIncome = tb ? Number(tb.netIncome) || 0 : Math.max(0, payroll.annualIncome - expenseDeduction - totalDeductions);
+  const annualTax = tb ? Number(tb.annualTax) || 0 : calculateProgressiveTax(netIncome);
 
   const customIncomeItems = payroll.customItems.filter((i) => i.type === "income");
   const customDeductionItems = payroll.customItems.filter((i) => i.type === "deduction");
@@ -613,7 +618,11 @@ const Payroll = () => {
           payroll: {
             salary, otPay,
             otHours: Number(snap.ot_hours) || 0,
-            diligence, grossPay, ssf, monthlyTax, totalDeduct, netPay,
+            diligence,
+            // แถวในตารางรวมรายได้จาก เงินเดือน+OT+เบี้ยขยัน+รายการเพิ่มเติม (ไม่มีค่ากะแยก) dialog จึงต้องตรงกัน
+            shiftAllowance: 0,
+            grossPay, ssf, monthlyTax, totalDeduct, netPay,
+            taxBreakdown: snap.tax_breakdown,
             att,
             annualIncome: snap.tax_breakdown?.annualIncome || 0,
             deductions: emp.taxDeductions || { ...DEFAULT_TAX_DEDUCTION },
@@ -693,6 +702,8 @@ const Payroll = () => {
   }, [payrollData]);
 
   const openPayslip = (emp: Employee) => { setSelectedEmp(emp); setPayslipOpen(true); };
+  // แถวของพนักงานที่เลือก — ใช้ตัวเลขชุดเดียวกับที่โชว์ในตาราง (รวม snapshot + override ของเดือนนั้น)
+  const selectedRow = selectedEmp ? payrollData.find((r) => r.emp.id === selectedEmp.id) : undefined;
   const openCustomItems = (emp: Employee) => { setCustomItemsEmp(emp); setCustomItemsOpen(true); };
 
   const handleSaveCustomItems = (items: CustomPayrollItem[]) => {
@@ -1215,8 +1226,8 @@ const Payroll = () => {
         )}
       </div>
 
-      {selectedEmp && (
-        <PayslipDialog open={payslipOpen} onClose={() => setPayslipOpen(false)} emp={selectedEmp} config={payrollConfig} payroll={calcPayroll(selectedEmp, payrollConfig, attendanceMap[selectedEmp.id] || { workDays: 0, otHours: 0, lateDays: 0, absentDays: 0, leaveDays: 0 })} />
+      {selectedRow && (
+        <PayslipDialog open={payslipOpen} onClose={() => setPayslipOpen(false)} emp={selectedRow.emp} config={payrollConfig} payroll={selectedRow.payroll} />
       )}
 
       {customItemsEmp && (
