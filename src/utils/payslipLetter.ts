@@ -4,6 +4,8 @@ import { supabase } from "@/integrations/supabase/client";
 import { formatCurrency } from "@/utils/taxCalculation";
 // Import the letterhead directly from src/assets so Vite bundles it.
 import letterheadImg from "@/assets/payslip-letterhead.jpg";
+// ลายเซ็นผู้ลงนาม (PNG พื้นหลังโปร่งใส 300×295) วางเหนือชื่อผู้ลงนามท้ายสลิป
+import signatureImg from "@/assets/payslip-signature.png";
 
 const THAI_MONTHS = [
   "มกราคม", "กุมภาพันธ์", "มีนาคม", "เมษายน", "พฤษภาคม", "มิถุนายน",
@@ -209,8 +211,18 @@ export async function renderPayslipLetter(doc: jsPDF, d: PayslipLetterData): Pro
   doc.text("จึงเรียนมาเพื่อทราบ หากมีข้อสงสัยประการใด  ให้ติดต่อฝ่ายการเงิน", cx, cy);
 
   /* ── Signature ── */
-  cy += 16;
-  doc.text(cfg.signerName, pageW / 2 + 20, cy, { align: "center" });
-  doc.text(cfg.signerTitle, pageW / 2 + 20, cy + 5, { align: "center" });
+  cy += 26;
+  const signX = pageW / 2 + 20;       // กึ่งกลางบล็อกลายเซ็น (ตรงกับชื่อผู้ลงนาม)
+  const sig = await toDataUrl(signatureImg);
+  if (sig) {
+    const sigH = 17;                   // มม. — ลายเซ็นสัดส่วน 300:295 จึงกว้างราว 17.3 มม.
+    const sigW = (sigH * 300) / 295;
+    try {
+      // วางให้ขอบล่างของลายเซ็นแตะเหนือบรรทัดชื่อเล็กน้อย
+      doc.addImage(sig.dataUrl, sig.format, signX - sigW / 2, cy - 6.5 - sigH, sigW, sigH);
+    } catch { /* ignore — ถ้าวาดรูปไม่ได้ ให้ออกเอกสารต่อโดยไม่มีลายเซ็น */ }
+  }
+  doc.text(cfg.signerName, signX, cy, { align: "center" });
+  doc.text(cfg.signerTitle, signX, cy + 5, { align: "center" });
 }
 
