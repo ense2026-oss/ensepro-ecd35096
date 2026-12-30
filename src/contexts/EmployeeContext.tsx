@@ -252,7 +252,7 @@ interface EmployeeContextType {
   employees: Employee[];
   loading: boolean;
   addEmployee: (emp: Omit<Employee, "id">) => Promise<void>;
-  updateEmployee: (id: string, data: Partial<Employee>) => Promise<void>;
+  updateEmployee: (id: string, data: Partial<Employee>, opts?: { salaryEffective?: { year: number; month: number } }) => Promise<void>;
   deleteEmployee: (id: string) => Promise<void>;
   getEmployeeById: (id: string) => Employee | undefined;
   refetch: () => Promise<void>;
@@ -444,10 +444,18 @@ export const EmployeeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       employee_id: empId, name: p.name, type: p.type,
       amount: p.amount, enabled: p.enabled,
     }));
+    // ประวัติเงินเดือนตั้งต้นของพนักงานใหม่ (มีผลตั้งแต่เดือนที่เริ่มงาน หรือเดือนปัจจุบันถ้าไม่มี)
+    const initSalary = Number(String(emp.salary || "").replace(/[^0-9.]/g, "")) || 0;
+    const sd = /^\d{4}-\d{2}-\d{2}/.test(emp.startDate || "") ? new Date(emp.startDate) : new Date();
     await Promise.all([
       eduRows.length ? supabase.from("employee_education").insert(eduRows) : null,
       whRows.length ? supabase.from("employee_work_history").insert(whRows) : null,
       piRows.length ? supabase.from("employee_custom_payroll_items").insert(piRows) : null,
+      (supabase as any).from("employee_salary_history").upsert({
+        employee_id: empId, salary: initSalary,
+        effective_year: sd.getFullYear(), effective_month: sd.getMonth() + 1,
+        note: "ข้อมูลตั้งต้น (เพิ่มพนักงาน)",
+      }, { onConflict: "employee_id,effective_year,effective_month" }),
     ]);
 
     // Create auth account for the new employee
@@ -497,7 +505,7 @@ export const EmployeeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     scheduleFetch(400);
   }, [fetchEmployees, scheduleFetch]);
 
-  const updateEmployee = useCallback(async (id: string, data: Partial<Employee>) => {
+  const updateEmployee = useCallback(async (id: string, data: Partial<Employee>, opts?: { salaryEffective?: { year: number; month: number } }) => {
     // The login email lives in Supabase Auth, not in this table. If the email is
     // changing for an employee who already has a login, sync Auth FIRST via the
     // service-role edge function; if that fails, abort the whole save so the
@@ -571,6 +579,28 @@ export const EmployeeProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
     // งานที่ไม่ขึ้นต่อกัน (ซิงก์สิทธิ์ + เขียนตารางลูก 3 ตาราง) ทำพร้อมกัน — เดิมรอทีละอย่างต่อกัน
     const tasks: Promise<unknown>[] = [];
+
+    // บันทึกประวัติเงินเดือนเมื่อเงินเดือนเปลี่ยน — มีผลตั้งแต่เดือนที่เลือกในฟอร์ม (ไม่เลือก = เดือนปัจจุบัน)
+    // เดือนที่ยังไม่บันทึกสลิปจะหยิบเงินเดือนตามเดือนที่มีผลนี้ไปคำนวณ (ไม่แก้ย้อนหลังเดือนที่ล็อกไว้)
+    if (data.salary !== undefined && (!prevEmp || String(prevEmp.salary ?? "") !== String(data.salary ?? ""))) {
+      const now = new Date();
+      const ey = opts?.salaryEffective?.year ?? now.getFullYear();
+      const em = opts?.salaryEffective?.month ?? now.getMonth() + 1;
+      const salaryNum = Number(String(data.salary).replace(/[^0-9.]/g, "")) || 0;
+      tasks.push((async () => {
+        try {
+          const uid = (await supabase.auth.getUser()).data.user?.id ?? null;
+          const { error: shErr } = await (supabase as any).from("employee_salary_history").upsert({
+            employee_id: id, salary: salaryNum, effective_year: ey, effective_month: em,
+            note: "ปรับจากฟอร์มพนักงาน", created_by: uid,
+          }, { onConflict: "employee_id,effective_year,effective_month" });
+          if (shErr) toast.warning("บันทึกข้อมูลแล้ว แต่บันทึกประวัติเงินเดือนไม่สำเร็จ: " + shErr.message);
+        } catch (e: any) {
+          console.error("salary history write failed", e);
+          toast.warning("บันทึกข้อมูลแล้ว แต่บันทึกประวัติเงินเดือนไม่สำเร็จ");
+        }
+      })());
+    }
 
     // Sync role to user_roles เฉพาะเมื่อสิทธิ์เปลี่ยนจริง (ฟอร์มส่ง role มาทุกครั้งที่บันทึก — เดิมเรียก edge function ทุกครั้งเสียไป ~1 วินาที)
     if (data.role !== undefined && (!prevEmp || prevEmp.role !== data.role)) {

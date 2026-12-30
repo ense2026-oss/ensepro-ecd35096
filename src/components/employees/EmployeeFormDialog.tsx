@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useMemo } from "react";
+import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogBody, DialogFooter } from "@/components/ui/dialog";
 import { Save, X, ScanFace, Upload, Camera, Loader2, Eye, EyeOff, KeyRound } from "lucide-react";
 import { DEFAULT_PASSWORD, LOGIN_EMAIL_DOMAIN, type Employee } from "@/contexts/EmployeeContext";
@@ -12,12 +12,16 @@ import { useRoleOptions, matchRoleOption } from "@/hooks/useRoleOptions";
 import { useEmployeeFieldOptions } from "@/hooks/useEmployeeFieldOptions";
 import { processFileUpload } from "@/utils/fileCompression";
 import { supabase } from "@/integrations/supabase/client";
+import { toast } from "sonner";
+
+const SALARY_THAI_MONTHS = ["มกราคม","กุมภาพันธ์","มีนาคม","เมษายน","พฤษภาคม","มิถุนายน","กรกฎาคม","สิงหาคม","กันยายน","ตุลาคม","พฤศจิกายน","ธันวาคม"];
+const fmtBaht = (n: number) => new Intl.NumberFormat("th-TH").format(n);
 
 interface EmployeeFormDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   employee?: Employee | null;
-  onSave: (data: Omit<Employee, "id" | "education" | "workHistory">) => Promise<void> | void;
+  onSave: (data: Omit<Employee, "id" | "education" | "workHistory">, opts?: { salaryEffective?: { year: number; month: number } }) => Promise<void> | void;
 }
 
 const EMPTY: Omit<Employee, "id" | "education" | "workHistory"> = {
@@ -118,6 +122,34 @@ const EmployeeFormDialog = ({ open, onOpenChange, employee, onSave }: EmployeeFo
   const [usernameInput, setUsernameInput] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [showNewPassword, setShowNewPassword] = useState(false);
+
+  // ─── ประวัติเงินเดือน (effective date) ───
+  type SalRow = { id: string; salary: number; effective_year: number; effective_month: number; note: string };
+  const [salHistory, setSalHistory] = useState<SalRow[]>([]);
+  const [salEffYear, setSalEffYear] = useState<number>(new Date().getFullYear());
+  const [salEffMonth, setSalEffMonth] = useState<number>(new Date().getMonth() + 1);
+  const salaryChanged = isEdit && String(form.salary ?? "") !== String(employee?.salary ?? "");
+  const salYearOptions = useMemo(() => {
+    const y = new Date().getFullYear();
+    return [y - 2, y - 1, y, y + 1];
+  }, []);
+  const reloadSalHistory = useCallback(async () => {
+    if (!employee?.id) { setSalHistory([]); return; }
+    const { data } = await (supabase as any)
+      .from("employee_salary_history")
+      .select("id, salary, effective_year, effective_month, note")
+      .eq("employee_id", employee.id)
+      .order("effective_year", { ascending: false })
+      .order("effective_month", { ascending: false });
+    setSalHistory((data || []) as SalRow[]);
+  }, [employee?.id]);
+  useEffect(() => { if (open && employee?.id) reloadSalHistory(); else if (!open) setSalHistory([]); }, [open, employee?.id, reloadSalHistory]);
+  const deleteSalRow = async (rowId: string) => {
+    const { error } = await (supabase as any).from("employee_salary_history").delete().eq("id", rowId);
+    if (error) { toast.error("ลบประวัติไม่สำเร็จ: " + error.message); return; }
+    toast.success("ลบรายการประวัติเงินเดือนแล้ว");
+    reloadSalHistory();
+  };
 
   // ─── ผู้อนุมัติการลา (กำหนดรายบุคคล — แก้ไขเฉพาะโหมดแก้ไข) ───
   // เก็บในตาราง approval_assignments แยกจากข้อมูลพนักงาน จึงบันทึกแยกหลังบันทึกข้อมูลหลักสำเร็จ
@@ -220,6 +252,9 @@ const EmployeeFormDialog = ({ open, onOpenChange, employee, onSave }: EmployeeFo
       setErrors([]);
       setSaving(false);
       setUsernameInput(employee?.username || "");
+      // ตั้งต้น "มีผลตั้งแต่" เป็นเดือนปัจจุบัน (ใช้เมื่อมีการปรับเงินเดือน)
+      setSalEffYear(new Date().getFullYear());
+      setSalEffMonth(new Date().getMonth() + 1);
       // เพิ่มพนักงานใหม่: ตั้งต้นรหัสผ่านเป็นค่าเริ่มต้น (แก้ได้) และแสดงให้เห็นเลย
       setNewPassword(employee ? "" : DEFAULT_PASSWORD);
       setShowNewPassword(!employee);
@@ -333,7 +368,7 @@ const EmployeeFormDialog = ({ open, onOpenChange, employee, onSave }: EmployeeFo
         avatarColor: isEdit ? form.avatarColor : `hsl(${hue} 70% 90%)`,
         avatarTextColor: isEdit ? form.avatarTextColor : `hsl(${hue} 70% 35%)`,
         username: savedUsername || `${form.firstName.toLowerCase()}.${form.lastName.charAt(0).toLowerCase()}`,
-      });
+      }, { salaryEffective: { year: salEffYear, month: salEffMonth } });
 
       // ผู้อนุมัติการลา — บันทึกเมื่อมีการเปลี่ยนแปลงเท่านั้น
       if (canEditApprovers && employee && approversInitFor.current === employee.id) {
@@ -474,7 +509,51 @@ const EmployeeFormDialog = ({ open, onOpenChange, employee, onSave }: EmployeeFo
             <InputField label="วันที่เริ่มงาน" value={form.startDate} onChange={set("startDate")} placeholder="YYYY-MM-DD" />
             <InputField label="วันสิ้นสุดทดลองงาน" value={form.trialEndDate} onChange={set("trialEndDate")} placeholder="YYYY-MM-DD" />
             <InputField label="วันสิ้นสุดสัญญาจ้าง" value={form.contractEndDate} onChange={set("contractEndDate")} placeholder="YYYY-MM-DD" />
-            <InputField label="เงินเดือน (บาท)" value={form.salary} onChange={set("salary")} type="number" />
+            <div className="sm:col-span-2 rounded-xl border border-border p-3 space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <InputField label="เงินเดือน (บาท)" value={form.salary} onChange={set("salary")} type="number" />
+                {salaryChanged && (
+                  <>
+                    <SelectField
+                      label="เงินเดือนใหม่มีผลตั้งแต่ (เดือน)"
+                      value={String(salEffMonth)}
+                      onChange={(v) => setSalEffMonth(Number(v))}
+                      options={SALARY_THAI_MONTHS.map((m, i) => ({ value: String(i + 1), label: m }))}
+                    />
+                    <SelectField
+                      label="ปี (พ.ศ.)"
+                      value={String(salEffYear)}
+                      onChange={(v) => setSalEffYear(Number(v))}
+                      options={salYearOptions.map((y) => ({ value: String(y), label: String(y + 543) }))}
+                    />
+                  </>
+                )}
+              </div>
+              {salaryChanged && (
+                <p className="text-[11px] text-muted-foreground">
+                  เงินเดือนใหม่จะมีผลตั้งแต่เดือนที่เลือก เดือนก่อนหน้าที่บันทึกสลิปไว้แล้วจะไม่เปลี่ยน
+                </p>
+              )}
+              {isEdit && salHistory.length > 0 && (
+                <div className="space-y-1.5">
+                  <p className="text-xs font-medium text-muted-foreground">ประวัติเงินเดือน (ล่าสุดก่อน)</p>
+                  <div className="rounded-lg border border-border divide-y divide-border max-h-40 overflow-y-auto">
+                    {salHistory.map((r) => (
+                      <div key={r.id} className="flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs">
+                        <span className="text-muted-foreground w-28 shrink-0">{SALARY_THAI_MONTHS[r.effective_month - 1]} {r.effective_year + 543}</span>
+                        <span className="tabular-nums font-medium flex-1 text-right">฿{fmtBaht(Number(r.salary))}</span>
+                        {salHistory.length > 1 && (
+                          <button type="button" onClick={() => deleteSalRow(r.id)} title="ลบรายการนี้"
+                            className="p-1 rounded-md hover:bg-destructive/10 text-muted-foreground hover:text-destructive shrink-0">
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
             <InputField label="เลขบัญชีธนาคาร" value={form.bankAccount} onChange={set("bankAccount")} />
             <InputField label="เลขใบขับขี่" value={form.driverLicense} onChange={set("driverLicense")} />
             <div className="space-y-1.5">

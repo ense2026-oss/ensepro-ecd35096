@@ -35,10 +35,10 @@ const AdminsSettings = () => {
   const handleEdit = (emp: Employee) => { setEditing(emp); setFormOpen(true); };
   const handleDeleteClick = (emp: Employee) => { setDeleting(emp); setDeleteOpen(true); };
 
-  const handleFormSave = async (data: Omit<Employee, "id" | "education" | "workHistory">) => {
+  const handleFormSave = async (data: Omit<Employee, "id" | "education" | "workHistory">, opts?: { salaryEffective?: { year: number; month: number } }) => {
     if (editing) {
       // Respect the role chosen in the form (allows demoting an admin to HR, etc.)
-      await updateEmployee(editing.id, data);
+      await updateEmployee(editing.id, data, opts);
       toast.success("แก้ไขผู้ดูแลระบบสำเร็จ");
     } else {
       // New entries in this tab default to Admin

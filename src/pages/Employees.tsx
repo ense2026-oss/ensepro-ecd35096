@@ -177,9 +177,9 @@ const Employees = () => {
     }
   };
 
-  const handleFormSave = async (data: Omit<Employee, "id" | "education" | "workHistory">) => {
+  const handleFormSave = async (data: Omit<Employee, "id" | "education" | "workHistory">, opts?: { salaryEffective?: { year: number; month: number } }) => {
     if (editingEmployee) {
-      await updateEmployee(editingEmployee.id, data);
+      await updateEmployee(editingEmployee.id, data, opts);
       toast.success("แก้ไขข้อมูลพนักงานสำเร็จ");
     } else {
       await addEmployee({ ...data, education: [], workHistory: [] } as Omit<Employee, "id">);
