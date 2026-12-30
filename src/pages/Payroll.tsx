@@ -108,6 +108,39 @@ function calcPayroll(emp: Employee, config: PayrollConfig, att: AttendanceStats,
   return { salary, otPay, otHours: att.otHours, diligence, shiftAllowance, grossPay, ssf, monthlyTax, totalDeduct, netPay, att, annualIncome, deductions, customIncome, customDeductions, customItems };
 }
 
+/** แถวสลิป (snapshot) ที่จะบันทึกลงตาราง payslips — ใช้ทั้งตอนคำนวณและตอนเผยแพร่ */
+function buildSnapshotRow(
+  periodId: string,
+  emp: Employee,
+  config: PayrollConfig,
+  att: AttendanceStats,
+  override?: PayrollOverride,
+) {
+  const p = calcPayroll(emp, config, att, override);
+  const expenseDeduction = calculateExpenseDeduction(p.annualIncome);
+  const totalDeductions = calculateTotalDeductions(p.deductions);
+  const netIncome = Math.max(0, p.annualIncome - expenseDeduction - totalDeductions);
+  const annualTax = calculateProgressiveTax(netIncome);
+  return {
+    period_id: periodId,
+    employee_id: emp.id,
+    base_salary: p.salary,
+    ot_pay: p.otPay,
+    ot_hours: p.otHours,
+    diligence: p.diligence,
+    custom_income: p.customIncome,
+    custom_deduction: p.customDeductions,
+    gross_pay: p.grossPay,
+    ssf: p.ssf,
+    tax: p.monthlyTax,
+    total_deduct: p.totalDeduct,
+    net_pay: p.netPay,
+    attendance: att as any,
+    custom_items: p.customItems as any,
+    tax_breakdown: { annualIncome: p.annualIncome, expenseDeduction, totalDeductions, netIncome, annualTax } as any,
+  };
+}
+
 /* ─── Inline Editable Cell ─── */
 function EditableCell({
   value, onChange, className = "", readOnly = false,
@@ -603,9 +636,11 @@ const Payroll = () => {
 
   const payrollData = useMemo(() => {
     return activeEmployees.map((emp) => {
-      // If a period exists, prefer the frozen snapshot
+      // รอบที่เผยแพร่แล้ว → ใช้ตัวเลขที่บันทึกไว้ (ล็อกเป็นหลักฐาน ไม่เปลี่ยนตามฟอร์มพนักงาน)
+      // รอบที่ยังเป็นฉบับร่าง → คำนวณสดจากข้อมูลพนักงานล่าสุด (เช่น เงินเดือนที่เพิ่งแก้ในฟอร์ม)
+      // โดยใช้ข้อมูลเวลา/OT ที่บันทึกไว้ในสลิป และรายการแก้ไขรายเดือน (override) ซ้อนทับ
       const snap = snapshotMap[emp.id];
-      if (snap) {
+      if (snap && isPublished) {
         const att: AttendanceStats = snap.attendance || { workDays: 0, otHours: 0, lateDays: 0, absentDays: 0, leaveDays: 0 };
         const ov = overrideMap[emp.id];
         const salary = ov?.base_salary != null ? Number(ov.base_salary) : Number(snap.base_salary) || 0;
@@ -637,10 +672,12 @@ const Payroll = () => {
           fromSnapshot: true as const,
         };
       }
-      const att = attendanceMap[emp.id] || { workDays: 0, otHours: 0, lateDays: 0, absentDays: 0, leaveDays: 0 };
+      const att: AttendanceStats = snap?.attendance
+        || attendanceMap[emp.id]
+        || { workDays: 0, otHours: 0, lateDays: 0, absentDays: 0, leaveDays: 0 };
       return { emp, payroll: calcPayroll(emp, payrollConfig, att, overrideMap[emp.id]), fromSnapshot: false as const };
     });
-  }, [activeEmployees, attendanceMap, snapshotMap, overrideMap, payrollConfig]);
+  }, [activeEmployees, attendanceMap, snapshotMap, overrideMap, payrollConfig, isPublished]);
 
   /* ─── Collect all unique custom item names across employees ─── */
   const dynamicColumns = useMemo(() => {
@@ -783,29 +820,7 @@ const Payroll = () => {
       // Compute snapshots for all active employees
       const rows = activeEmployees.map((emp) => {
         const att = attMap[emp.id] || { workDays: 0, otHours: 0, lateDays: 0, absentDays: 0, leaveDays: 0 };
-        const p = calcPayroll(emp, payrollConfig, att, overrideMap[emp.id]);
-        const expenseDeduction = calculateExpenseDeduction(p.annualIncome);
-        const totalDeductions = calculateTotalDeductions(p.deductions);
-        const netIncome = Math.max(0, p.annualIncome - expenseDeduction - totalDeductions);
-        const annualTax = calculateProgressiveTax(netIncome);
-        return {
-          period_id: periodId,
-          employee_id: emp.id,
-          base_salary: p.salary,
-          ot_pay: p.otPay,
-          ot_hours: p.otHours,
-          diligence: p.diligence,
-          custom_income: p.customIncome,
-          custom_deduction: p.customDeductions,
-          gross_pay: p.grossPay,
-          ssf: p.ssf,
-          tax: p.monthlyTax,
-          total_deduct: p.totalDeduct,
-          net_pay: p.netPay,
-          attendance: att as any,
-          custom_items: p.customItems as any,
-          tax_breakdown: { annualIncome: p.annualIncome, expenseDeduction, totalDeductions, netIncome, annualTax } as any,
-        };
+        return buildSnapshotRow(periodId as string, emp, payrollConfig, att, overrideMap[emp.id]);
       });
 
       // Wipe existing snapshots for this period, then re-insert (simple recompute strategy)
@@ -827,6 +842,26 @@ const Payroll = () => {
     if (!period) return;
     setSavingPeriod(true);
     try {
+      // ก่อนเผยแพร่: ซิงก์สลิปที่บันทึกไว้ให้ตรงกับตัวเลขล่าสุดในตาราง
+      // (เช่น เงินเดือนถูกแก้ในฟอร์มพนักงานหลังกดบันทึกสลิป) — พนักงานจะเห็นสลิปที่เผยแพร่ตามตัวเลขนี้
+      const zeroAtt: AttendanceStats = { workDays: 0, otHours: 0, lateDays: 0, absentDays: 0, leaveDays: 0 };
+      const norm = (items: any[] | null | undefined) =>
+        JSON.stringify((items || []).map((i) => [i.name, i.type, Number(i.amount)]));
+      const stale = activeEmployees
+        .filter((emp) => snapshotMap[emp.id])
+        .map((emp) => ({ old: snapshotMap[emp.id], next: buildSnapshotRow(period.id, emp, payrollConfig, snapshotMap[emp.id].attendance || zeroAtt, overrideMap[emp.id]) }))
+        .filter(({ old, next }) =>
+          (["base_salary", "ot_pay", "diligence", "custom_income", "custom_deduction", "ssf", "tax", "net_pay"] as const)
+            .some((k) => Math.abs(Number(old[k]) - Number(next[k])) > 0.005)
+          || norm(old.custom_items) !== norm(next.custom_items as any[]));
+      if (stale.length > 0) {
+        const ids = stale.map(({ next }) => next.employee_id);
+        const { error: delErr } = await supabase.from("payslips").delete().eq("period_id", period.id).in("employee_id", ids);
+        if (delErr) throw delErr;
+        const { error: insErr } = await supabase.from("payslips").insert(stale.map(({ next }) => next));
+        if (insErr) throw insErr;
+      }
+
       const { error } = await supabase
         .from("payroll_periods")
         .update({ status: "published", published_at: new Date().toISOString(), published_by: user?.id || null })
@@ -860,7 +895,7 @@ const Payroll = () => {
     } finally {
       setSavingPeriod(false);
     }
-  }, [period, snapshotRows, selectedMonth, thaiYear, refetchPeriod, user?.id]);
+  }, [period, snapshotRows, snapshotMap, activeEmployees, payrollConfig, overrideMap, selectedMonth, thaiYear, refetchPeriod, user?.id]);
 
   const unpublishPeriod = useCallback(async () => {
     if (!period) return;
@@ -1125,8 +1160,22 @@ const Payroll = () => {
                         const { onProgress, onError } = createDownloadProgressToast(`กำลังดาวน์โหลดสลิปของ ${emp.firstName}`);
                         try {
                           const snap = snapshotMap[emp.id];
-                          if (snap) {
+                          if (snap && isPublished) {
                             await exportPayslipPdfFromSnapshot(emp, snap, THAI_MONTHS[selectedMonth - 1], thaiYear, onProgress);
+                          } else if (snap) {
+                            // ฉบับร่าง: ใช้ตัวเลขชุดเดียวกับแถวในตาราง (คำนวณสดจากข้อมูลพนักงานล่าสุด)
+                            await exportPayslipPdfFromSnapshot(emp, {
+                              base_salary: payroll.salary,
+                              ot_pay: payroll.otPay,
+                              ot_hours: payroll.otHours,
+                              diligence: payroll.diligence,
+                              gross_pay: payroll.grossPay,
+                              ssf: payroll.ssf,
+                              tax: payroll.monthlyTax,
+                              total_deduct: payroll.totalDeduct,
+                              net_pay: payroll.netPay,
+                              custom_items: payroll.customItems,
+                            }, THAI_MONTHS[selectedMonth - 1], thaiYear, onProgress);
                           } else {
                             await primePayrollExportData(selectedYear, selectedMonth);
                             await exportPayslipPdf(emp, THAI_MONTHS[selectedMonth - 1], thaiYear, onProgress);
