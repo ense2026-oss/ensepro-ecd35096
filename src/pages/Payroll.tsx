@@ -490,6 +490,8 @@ const Payroll = () => {
   // Real attendance data
   const [attendanceMap, setAttendanceMap] = useState<Record<string, AttendanceStats>>({});
   const [overrideMap, setOverrideMap] = useState<Record<string, PayrollOverride>>({});
+  // ประวัติเงินเดือน: ต่อพนักงาน เรียงเดือนที่มีผลจากใหม่→เก่า (ym = year*12+month)
+  const [salaryHistMap, setSalaryHistMap] = useState<Record<string, { ym: number; salary: number }[]>>({});
 
   // ไม่รวม "ผู้ดูแลระบบ" (role admin) — จัดการอยู่ที่ ตั้งค่า → ผู้ดูแลระบบ ไม่อยู่ในรอบเงินเดือน (เหมือนหน้าพนักงาน)
   const payrollEmployees = useMemo(
@@ -593,6 +595,36 @@ const Payroll = () => {
     },
   );
 
+  // โหลดประวัติเงินเดือนทั้งหมด (ตารางเล็ก) — ใช้หาเงินเดือนที่มีผลของแต่ละเดือน
+  usePageQuery(
+    ["salary-history"],
+    async () => {
+      // ตาราง employee_salary_history ยังไม่อยู่ใน types ที่ gen ไว้ → cast any เฉพาะจุดนี้
+      const res = await (supabase as any)
+        .from("employee_salary_history")
+        .select("employee_id, salary, effective_year, effective_month");
+      if (res.error) throw new Error(res.error.message || "โหลดประวัติเงินเดือนไม่สำเร็จ");
+      return { rows: (res.data || []) as any[] };
+    },
+    (d) => {
+      const m: Record<string, { ym: number; salary: number }[]> = {};
+      d.rows.forEach((r: any) => {
+        (m[r.employee_id] ||= []).push({ ym: Number(r.effective_year) * 12 + Number(r.effective_month), salary: Number(r.salary) || 0 });
+      });
+      Object.values(m).forEach((list) => list.sort((a, b) => b.ym - a.ym));
+      setSalaryHistMap(m);
+    },
+  );
+
+  // เงินเดือนที่ "มีผล" สำหรับเดือน/ปีที่ระบุ (null = ไม่มีประวัติ → ใช้ค่าในตาราง employees ตามเดิม)
+  const effectiveSalaryFor = useCallback((empId: string, year: number, month: number): number | null => {
+    const list = salaryHistMap[empId];
+    if (!list || list.length === 0) return null;
+    const key = year * 12 + month;
+    const found = list.find((r) => r.ym <= key);
+    return found ? found.salary : null;
+  }, [salaryHistMap]);
+
   const setOverrideField = useCallback(async (
     employeeId: string,
     field: keyof PayrollOverride,
@@ -673,10 +705,13 @@ const Payroll = () => {
           fromSnapshot: true as const,
         };
       }
+      // เดือนที่ยังไม่บันทึกสลิป: ใช้เงินเดือนที่ "มีผล" ณ เดือนนั้นจากประวัติ (เดือนเก่าได้เลขเก่า)
       const att = attendanceMap[emp.id] || { workDays: 0, otHours: 0, lateDays: 0, absentDays: 0, leaveDays: 0 };
-      return { emp, payroll: calcPayroll(emp, payrollConfig, att, overrideMap[emp.id]), fromSnapshot: false as const };
+      const eff = effectiveSalaryFor(emp.id, selectedYear, selectedMonth);
+      const empForCalc = eff != null ? { ...emp, salary: String(eff) } : emp;
+      return { emp, payroll: calcPayroll(empForCalc, payrollConfig, att, overrideMap[emp.id]), fromSnapshot: false as const };
     });
-  }, [activeEmployees, attendanceMap, snapshotMap, overrideMap, payrollConfig]);
+  }, [activeEmployees, attendanceMap, snapshotMap, overrideMap, payrollConfig, effectiveSalaryFor, selectedYear, selectedMonth]);
 
   /* ─── Collect all unique custom item names across employees ─── */
   const dynamicColumns = useMemo(() => {
@@ -819,7 +854,10 @@ const Payroll = () => {
       // Compute snapshots for all active employees
       const rows = activeEmployees.map((emp) => {
         const att = attMap[emp.id] || { workDays: 0, otHours: 0, lateDays: 0, absentDays: 0, leaveDays: 0 };
-        return buildSnapshotRow(periodId as string, emp, payrollConfig, att, overrideMap[emp.id]);
+        // ตรึงเงินเดือนที่ "มีผล" ณ เดือนนี้ไว้ในสลิป (snapshot)
+        const eff = effectiveSalaryFor(emp.id, selectedYear, selectedMonth);
+        const empForCalc = eff != null ? { ...emp, salary: String(eff) } : emp;
+        return buildSnapshotRow(periodId as string, empForCalc, payrollConfig, att, overrideMap[emp.id]);
       });
 
       // Wipe existing snapshots for this period, then re-insert (simple recompute strategy)
@@ -835,7 +873,7 @@ const Payroll = () => {
     } finally {
       setSavingPeriod(false);
     }
-  }, [period?.id, isPublished, selectedYear, selectedMonth, activeEmployees, attendanceMap, overrideMap, refetchPeriod, thaiYear, payrollConfig, attendanceLoader]);
+  }, [period?.id, isPublished, selectedYear, selectedMonth, activeEmployees, attendanceMap, overrideMap, refetchPeriod, thaiYear, payrollConfig, attendanceLoader, effectiveSalaryFor]);
 
   const publishPeriod = useCallback(async () => {
     if (!period) return;
@@ -1145,8 +1183,11 @@ const Payroll = () => {
                             // มีสลิปที่บันทึกไว้ (ร่าง/เผยแพร่) → ใช้ตัวเลขที่บันทึกไว้ ตรงกับแถวในตาราง
                             await exportPayslipPdfFromSnapshot(emp, snap, THAI_MONTHS[selectedMonth - 1], thaiYear, onProgress);
                           } else {
+                            // ยังไม่บันทึกสลิป → คำนวณสดด้วยเงินเดือนที่มีผล ณ เดือนนี้ (ตรงกับแถวในตาราง)
                             await primePayrollExportData(selectedYear, selectedMonth);
-                            await exportPayslipPdf(emp, THAI_MONTHS[selectedMonth - 1], thaiYear, onProgress);
+                            const eff = effectiveSalaryFor(emp.id, selectedYear, selectedMonth);
+                            const empX = eff != null ? { ...emp, salary: String(eff) } : emp;
+                            await exportPayslipPdf(empX, THAI_MONTHS[selectedMonth - 1], thaiYear, onProgress);
                           }
                         } catch (e: any) {
                           onError(e?.message || "ดาวน์โหลดไม่สำเร็จ");
